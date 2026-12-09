@@ -8,8 +8,8 @@ const DEF = {
 const CFG = Object.assign({}, window.APP_CONFIG || {});
 CFG.FOTO = Object.assign({}, DEF.FOTO, CFG.FOTO || {});
 CFG.DOC = Object.assign({}, DEF.DOC, CFG.DOC || {});
-CFG.VERSIONE = '5.1.0';                        // la versione è quella dell'app, non quella scritta in config.js
-const serverVecchio = () => { const v = String((S.dati && S.dati.versioneApi) || '0').split('.').map(Number); return v[0] < 5 || (v[0] === 5 && (v[1] || 0) < 1); };
+CFG.VERSIONE = '5.2.0';                        // la versione è quella dell'app, non quella scritta in config.js
+const serverVecchio = () => { const v = String((S.dati && S.dati.versioneApi) || '0').split('.').map(Number); return v[0] < 5 || (v[0] === 5 && (v[1] || 0) < 2); };
 const S = { utente: null, dati: null, anag: [], vociBase: [], vociAltro: [], condivise: [], coda: [], token: null, tokenExp: 0, pila: [], tk: 0,
   cal: { giorno: null, utente: '' }, tmp: {}, risultati: {}, filtroBozze: '' };
 
@@ -320,7 +320,13 @@ function applicaCoda(base, coda) {
     } else if (it.tipo === 'calElimina') {
       const i = out.findIndex(v => v.id === p.voce); if (i >= 0) out.splice(i, 1);
     } else if (it.tipo === 'calInizio') {
-      const v = per(p.voce);
+      if (p.da && !per(it.id)) {                       // avvio di un'attività condivisa da altri: nasce la mia copia (id = id della richiesta)
+        const src = S.condivise.find(x => x.id === p.da);
+        if (!src) return;
+        out.push({ id: it.id, data: src.data, utente: io, lavoro: src.lavoro, cliente: src.cliente, nome: src.nome, stato: 'PROGRAMMATO', inizio: '', fine: '', ore: 0,
+          origine: 'CALENDARIO', chiusura: '', scadenzaTs: 0, scadenza: '', tipo: 'CANTIERE', veicolo: '', materiali: '', costoMat: '', noleggio: false, costoNol: '', note: '', mancanti: [], locale: true, visibileA: '' });
+      }
+      const v = per(p.da ? it.id : p.voce);
       if (!v || v.stato !== 'PROGRAMMATO') return;
       const m = minDa(hhmm(it.creatoIl));
       out.filter(x => x.utente === v.utente && x.stato === 'IN_CORSO' && x.id !== v.id && x.data === v.data).forEach(x => {
@@ -358,7 +364,7 @@ const visTesto = x => (x === '*' ? '*' : [].concat(x || []).filter(Boolean).join
 const descVis = x => { const t = visTesto(x); return t === '' ? 'solo tu' : t === '*' ? 'tutti gli utenti' : t.split(';').join(', '); };
 const vociOwn = () => applicaCoda(S.vociBase, S.coda);
 const vociVisibili = () => (S.cal.utente ? S.vociAltro : vociOwn());
-function trovaVoce(id) { return vociOwn().find(v => v.id === id) || S.vociAltro.find(v => v.id === id) || null; }
+function trovaVoce(id) { return vociOwn().find(v => v.id === id) || S.vociAltro.find(v => v.id === id) || S.condivise.find(v => v.id === id) || null; }
 const ordina = (a, b) => (parseDMY(a.data) - parseDMY(b.data)) || ((a.inizio || '99:99') < (b.inizio || '99:99') ? -1 : 1);
 
 // ============================================================ INTERFACCIA: base
@@ -467,7 +473,7 @@ function vistaHome() {
       h('div', { class: 'sint' }, h('span', {}, voci.length + (voci.length === 1 ? ' lavoro oggi' : ' lavori oggi')),
         inCorso ? h('span', {}, '● in corso: ' + (inCorso.cliente || inCorso.lavoro)) : null,
         nBozze ? h('span', {}, nBozze + (nBozze === 1 ? ' bozza da completare' : ' bozze da completare')) : null)),
-    vecchioServer ? h('div', { class: 'banner errore' }, 'Il server (Apps Script) non è aggiornato alla versione 5.1: ripubblica il codice come da istruzioni.') : null,
+    vecchioServer ? h('div', { class: 'banner errore' }, 'Il server (Apps Script) non è aggiornato alla versione 5.2: ripubblica il codice come da istruzioni.') : null,
     scaduta && navigator.onLine ? h('div', { class: 'banner' }, 'Sessione scaduta: accedi di nuovo per inviare i dati.', bottoneAccesso) : null,
     h('div', { class: 'griglia' },
       tile('calendario', 'Calendario lavori', () => vai(vistaCalendario)),
@@ -506,7 +512,8 @@ function disegnaCalendario() {
   const tutte = vociVisibili().filter(v => v.utente === (S.cal.utente || S.utente.nome));
   const delGiorno = tutte.filter(v => v.data === dG).sort(ordina);
   const aperte = eOggi ? tutte.filter(v => v.stato === 'IN_CORSO' && v.data !== dG) : [];
-  const condDelGiorno = mio ? S.condivise.filter(v => v.data === dG).sort(ordina) : [];
+  const miaAttiva = x => vociOwn().some(m => m.lavoro === x.lavoro && m.data === x.data && (m.stato === 'PROGRAMMATO' || m.stato === 'IN_CORSO'));
+  const condDelGiorno = mio ? S.condivise.filter(v => v.data === dG && !miaAttiva(v)).sort(ordina) : [];
   const oreTot = r2(delGiorno.filter(v => v.stato === 'BOZZA' || v.stato === 'INVIATO').reduce((t, v) => t + (v.ore || 0), 0));
   const selUtente = master ? h('select', { onchange: async e => {
     S.cal.utente = e.target.value;
@@ -546,13 +553,27 @@ function cartaVoce(v) {
 /** Attività di un altro utente resa visibile a me: sola lettura */
 function cartaCondivisa(v) {
   let tempo = v.stato === 'PROGRAMMATO' ? 'Da avviare' : v.stato === 'IN_CORSO' ? 'In corso dalle ' + v.inizio : v.inizio + ' → ' + v.fine + ' · ' + oreIT(v.ore) + ' h';
-  return h('button', { class: 'voce condivisa s-' + v.stato.toLowerCase(), onclick: () => sheet(v.cliente || v.lavoro, (v.nome ? v.nome + ' · ' : '') + v.data,
-    h('div', {}, h('div', { class: 'banner info' }, 'Programma di ' + v.utente + ': puoi solo consultarlo. Per registrare il tuo lavoro su questo cliente aggiungilo al tuo calendario.'),
-      h('button', { class: 'sec', onclick: chiudiSheet }, 'Chiudi'))) },
+  return h('button', { class: 'voce condivisa s-' + v.stato.toLowerCase(), onclick: () => apriMenuCondivisa(v) },
     h('div', { class: 'testa' }, h('b', {}, v.cliente || v.lavoro), chip(v.stato)),
     v.nome ? h('div', { class: 'sub' }, v.nome) : null,
     h('div', { class: 'tempo' }, tempo),
-    h('div', { class: 'vis' }, 'di ' + v.utente));
+    h('div', { class: 'vis' }, 'di ' + v.utente + ' · tocca per registrare il tuo orario'));
+}
+/** Menu di un'attività programmata da un collega e condivisa con me: registro il MIO orario e il MIO rapportino */
+function apriMenuCondivisa(v) {
+  const oggi = inizioGiorno(new Date()), eOggi = v.data === dmy(oggi), dt = parseDMY(v.data);
+  const master = S.utente.ruolo === 'MASTER';
+  const corpo = h('div', {},
+    h('div', { class: 'banner info' }, 'Programmato da ' + v.utente + ' e condiviso con te. Registri tu il tuo orario: il rapportino sarà tuo.'),
+    h('button', { class: 'az avvia', disabled: !eOggi, onclick: () => { chiudiSheet(); registraInizio(v); } }, ico('play'),
+      h('div', {}, 'Registra orario inizio lavoro', h('small', {}, eOggi ? 'Crea la tua attività e registra ora e minuti attuali' : 'Attivo solo nella giornata in corso'))),
+    h('button', { class: 'az', disabled: !(master || (dt && dt >= oggi)), onclick: async () => {
+      chiudiSheet();
+      const r = await eseguiOp('calAggiungi', { data: v.data, lavoro: v.lavoro, visibileA: '' });
+      avviso(r.esito === 'errore' ? r.errore : (r.esito === 'coda' ? 'Aggiunto sul telefono: verrà inviato appena c\'è connessione' : 'Aggiunto al tuo calendario'), r.esito === 'errore');
+      disegnaCalendario();
+    } }, ico('calendario'), h('div', {}, 'Aggiungi al mio calendario', h('small', {}, 'Per registrare l\'orario quando sarà il giorno'))));
+  sheet(v.cliente || v.lavoro, (v.nome ? v.nome + ' · ' : '') + v.data, corpo);
 }
 /** Scelta di chi può vedere l'attività (oltre a chi la inserisce). valore(): '' | '*' | [nomi] */
 function sceltaVisibilita(iniziale) {
@@ -643,9 +664,9 @@ function apriMenuVoce(v) {
 }
 
 async function registraInizio(v) {
-  const r = await eseguiOp('calInizio', { voce: v.id });
+  const r = await eseguiOp('calInizio', v.condivisa ? { da: v.id } : { voce: v.id });
   if (r.esito === 'errore') { avviso(r.errore, true); disegnaCalendario(); return; }
-  const lista = vociOwn().find(x => x.id === v.id) || {};
+  const lista = vociOwn().find(x => x.id === (v.condivisa ? r.it.id : v.id)) || {};
   let inizio = (r.dati && r.dati.inizio) || lista.inizio || hhmm(r.it.creatoIl);
   let scad = (r.dati && r.dati.scadenza) || lista.scadenza || '';
   const chiusi = (r.dati && r.dati.chiusi) || [];
@@ -1072,7 +1093,7 @@ async function vistaStorico() {
 }
 function descrizione(it) {
   const p = it.payload || {};
-  const nomeV = () => { const v = trovaVoce(p.voce); return v ? (v.cliente || v.lavoro) : 'attività'; };
+  const nomeV = () => { const v = trovaVoce(p.voce || p.da); return v ? (v.cliente || v.lavoro) : 'attività'; };
   switch (it.tipo) {
     case 'rapportino': return '📝 Invio rapportino · ' + nomeV();
     case 'bozzaSalva': return '💾 Salvataggio bozza · ' + nomeV();
