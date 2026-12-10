@@ -108,10 +108,12 @@ button:disabled { opacity: .45; box-shadow: none; }
 .voce .tempo { margin-top: 6px; font-size: .9rem; font-weight: 600; color: var(--blu-scuro); }
 .voce .man { margin-top: 4px; font-size: .82rem; color: var(--errore); }
 .voce.s-in_corso { border-left-color: #f59e0b; background: #fffbeb; }
+.voce.s-in_pausa { border-left-color: #8b5cf6; background: #f5f3ff; }
 .voce.s-bozza { border-left-color: var(--blu-medio); }
 .voce.s-inviato { border-left-color: #16a34a; opacity: .85; }
 .chip { font-size: .72rem; font-weight: 700; padding: 3px 9px; border-radius: 99px; background: #e2e8f0; color: #334155; white-space: nowrap; }
 .chip.in_corso { background: var(--warn-bg); color: var(--warn); }
+.chip.in_pausa { background: #ede9fe; color: #6d28d9; }
 .chip.bozza { background: var(--blu-chiaro); color: var(--blu); }
 .chip.inviato { background: var(--ok-bg); color: var(--ok); }
 .totale-giorno { display: flex; justify-content: space-between; padding: 10px 14px; border-radius: 12px; background: var(--blu-chiaro); color: var(--blu-scuro); font-weight: 600; margin: 8px 0; }
@@ -172,3 +174,16 @@ details.cli[open] summary { border-bottom: 1px solid #eef1f7; }
 .vis-box { margin: 10px 0 4px; }
 .vis-lista { margin-top: 8px; padding: 8px 10px; border: 1px solid #cdd5e4; border-radius: 12px; background: #fff; max-height: 180px; overflow: auto; }
 .vis-lista .spunta { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+
+/* v5.3: stato lavori del master, link foto, archivio */
+.stato-lav { background: var(--carta); border-radius: 14px; box-shadow: var(--ombra); padding: 10px 14px; margin: 14px 0; }
+.stato-lav > summary { cursor: pointer; font-weight: 700; color: var(--blu-scuro); list-style: none; }
+.stato-lav > summary small { display: block; font-weight: 500; color: var(--muto); margin-top: 2px; }
+.sl-gruppo { border-top: 1px solid #e2e8f0; padding: 8px 0 4px; margin-top: 8px; }
+.sl-riga { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 4px 0; }
+.sl-riga .sl-u { font-weight: 600; min-width: 5.5rem; }
+.sl-riga small { color: var(--muto); flex-basis: 100%; }
+.lav-az { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 6px; }
+.lnk-foto { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--blu); text-decoration: none; padding: 6px 10px; border-radius: 10px; background: var(--blu-chiaro); }
+.lnk-foto .ico { width: 18px; height: 18px; }
+.az.pausa { background: #ede9fe; color: #4c1d95; } .az.pausa .ico { color: #7c3aed; }
