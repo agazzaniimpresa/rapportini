@@ -8,10 +8,10 @@ const DEF = {
 const CFG = Object.assign({}, window.APP_CONFIG || {});
 CFG.FOTO = Object.assign({}, DEF.FOTO, CFG.FOTO || {});
 CFG.DOC = Object.assign({}, DEF.DOC, CFG.DOC || {});
-CFG.VERSIONE = '5.2.0';                        // la versione è quella dell'app, non quella scritta in config.js
-const serverVecchio = () => { const v = String((S.dati && S.dati.versioneApi) || '0').split('.').map(Number); return v[0] < 5 || (v[0] === 5 && (v[1] || 0) < 2); };
+CFG.VERSIONE = '5.3.0';                        // la versione è quella dell'app, non quella scritta in config.js
+const serverVecchio = () => { const v = String((S.dati && S.dati.versioneApi) || '0').split('.').map(Number); return v[0] < 5 || (v[0] === 5 && (v[1] || 0) < 3); };
 const S = { utente: null, dati: null, anag: [], vociBase: [], vociAltro: [], condivise: [], coda: [], token: null, tokenExp: 0, pila: [], tk: 0,
-  cal: { giorno: null, utente: '' }, tmp: {}, risultati: {}, filtroBozze: '' };
+  cal: { giorno: null, utente: '' }, tmp: {}, risultati: {}, filtroBozze: '', statoTutti: null, archivio: null };
 
 // ============================================================ UTILITÀ
 function h(tag, attrs, ...figli) {
@@ -71,6 +71,7 @@ const ICO = {
   storico: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
   coda: '<polyline points="16 16 12 12 8 16"/><line x1="12" y1="12" x2="12" y2="21"/><path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3"/>',
   esci: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>',
+  pausa: '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>',
   play: '<polygon points="6 3 20 12 6 21 6 3"/>', stop: '<rect x="5" y="5" width="14" height="14" rx="2"/>',
   check: '<polyline points="20 6 9 17 4 12"/>', plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
   trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
@@ -214,6 +215,10 @@ async function caricaSessione() {
   return d;
 }
 async function caricaAnagrafica() { S.anag = await chiama('anagrafica'); await DB.putKV('anagrafica', S.anag); return S.anag; }
+async function aggiornaStatoTutti() {
+  if (!S.utente || S.utente.ruolo !== 'MASTER' || !navigator.onLine) return;
+  try { S.statoTutti = (await chiama('calendario', { perConto: '*' })).voci; } catch (e) { /* resta l'ultimo elenco */ }
+}
 async function aggiornaVoci() {
   const d = await chiama('calendario', {});
   S.vociBase = d.voci; await DB.putKV('vociBase', d.voci);
@@ -296,9 +301,41 @@ async function eseguiOp(tipo, payload, extra) {
 const lavInfo = et => { const l = ((S.dati && S.dati.lavori) || []).find(x => x.etichetta === et) || {}; return { cliente: l.cliente || et, nome: l.nome || '' }; };
 const finestraOre = () => (S.dati && S.dati.calendario && S.dati.calendario.finestraOre) || 13;
 const maxOreGiorno = () => (S.dati && S.dati.calendario && S.dati.calendario.maxOreGiorno) || 8;
+const trDa = v => (v.tratti || []).map(x => { const p = x.split('-'); return [minDa(p[0]), minDa(p[1])]; });
+const oreTr = tr => r2(tr.reduce((t, x) => t + Math.max(0, x[1] - x[0]), 0) / 60);
+/** elenco leggibile degli orari: tratti già chiusi + (se chiusa) ultimo tratto + (se in corso) tratto aperto */
+function ricalcolaOrari(v) {
+  const l = (v.tratti || []).slice();
+  if ((v.stato === 'BOZZA' || v.stato === 'INVIATO') && v.inizio && v.fine) l.push(v.inizio + '-' + v.fine);
+  else if (v.stato === 'IN_CORSO' && v.inizio) l.push(v.inizio + '-…');
+  v.orari = l;
+}
+const durataVoce = v => oreTr(trDa(v).concat((v.stato === 'BOZZA' || v.stato === 'INVIATO') && minDa(v.inizio) !== null && minDa(v.fine) !== null && minDa(v.fine) > minDa(v.inizio) ? [[minDa(v.inizio), minDa(v.fine)]] : []));
+const durataBreve = v => v.stato === 'BOZZA' && durataVoce(v) < 0.25;
+const fmtOr = s => String(s).replace('-', ' → ');
+const testoOrari = v => (v.orari && v.orari.length ? v.orari.map(fmtOr).join(' + ') : (v.inizio ? v.inizio + ' → ' + (v.fine || '…') : ''));
+function pausaLocale(x, mf) {
+  const a = minDa(x.inizio);
+  x.tratti = (x.tratti || []).slice();
+  if (mf > a) x.tratti.push(hmDaMin(a) + '-' + hmDaMin(mf));
+  x.fine = ''; x.scadenzaTs = 0; x.scadenza = '';
+  if (!x.tratti.length) { x.stato = 'PROGRAMMATO'; x.inizio = ''; x.ore = 0; }
+  else { x.stato = 'IN_PAUSA'; x.inizio = x.tratti[0].split('-')[0]; x.ore = oreTr(trDa(x)); }
+}
+function avvioLocale(out, v, it, prec) {
+  const m = minDa(hhmm(it.creatoIl));
+  out.filter(x => x.utente === v.utente && x.stato === 'IN_CORSO' && x.id !== v.id && x.data === v.data).forEach(x => {
+    const mf = Math.max(m, minDa(x.inizio));
+    if (prec === 'PAUSA') { pausaLocale(x, mf); return; }
+    x.ore = r2(oreTr(trDa(x)) + (mf - minDa(x.inizio)) / 60); x.fine = hmDaMin(mf); x.stato = 'BOZZA'; x.chiusura = 'CAMBIO';
+  });
+  const ts = Math.floor(it.creatoIl / 60000) * 60000;
+  v.stato = 'IN_CORSO'; v.inizio = hhmm(ts); v.fine = ''; v.scadenzaTs = ts + finestraOre() * 3600000;
+  v.scadenza = hhmm(v.scadenzaTs) + (dmy(new Date(v.scadenzaTs)) !== v.data ? ' del ' + dmy(new Date(v.scadenzaTs)) : '');
+}
 function mancantiBozza(v) {
   const m = [];
-  if (!(v.ore >= 0.25)) m.push('ore lavorate');
+  if (!(v.ore >= 0.25)) m.push('durata inferiore a 15 minuti: va scartata');
   if (!v.veicolo) m.push('veicolo');
   if (v.costoMat === '' || v.costoMat === null || v.costoMat === undefined) m.push('costo materiali');
   if (v.noleggio && !(v.costoNol > 0)) m.push('costo noleggio');
@@ -314,7 +351,7 @@ function applicaCoda(base, coda) {
       if ((p.perConto && p.perConto !== io) || per(it.id)) return;
       const l = lavInfo(p.lavoro);
       out.push({ id: it.id, data: p.data, utente: io, lavoro: p.lavoro, cliente: l.cliente, nome: l.nome, stato: 'PROGRAMMATO', inizio: '', fine: '', ore: 0,
-        origine: 'CALENDARIO', chiusura: '', scadenzaTs: 0, scadenza: '', tipo: 'CANTIERE', veicolo: '', materiali: '', costoMat: '', noleggio: false, costoNol: '', note: '', mancanti: [], locale: true, visibileA: visTesto(p.visibileA) });
+        origine: 'CALENDARIO', chiusura: '', scadenzaTs: 0, scadenza: '', tipo: 'CANTIERE', veicolo: '', materiali: '', costoMat: '', noleggio: false, costoNol: '', note: '', mancanti: [], tratti: [], orari: [], locale: true, visibileA: visTesto(p.visibileA) });
     } else if (it.tipo === 'calVisibilita') {
       const v = per(p.voce); if (v) v.visibileA = visTesto(p.visibileA);
     } else if (it.tipo === 'calElimina') {
@@ -324,28 +361,36 @@ function applicaCoda(base, coda) {
         const src = S.condivise.find(x => x.id === p.da);
         if (!src) return;
         out.push({ id: it.id, data: src.data, utente: io, lavoro: src.lavoro, cliente: src.cliente, nome: src.nome, stato: 'PROGRAMMATO', inizio: '', fine: '', ore: 0,
-          origine: 'CALENDARIO', chiusura: '', scadenzaTs: 0, scadenza: '', tipo: 'CANTIERE', veicolo: '', materiali: '', costoMat: '', noleggio: false, costoNol: '', note: '', mancanti: [], locale: true, visibileA: '' });
+          origine: 'CALENDARIO', chiusura: '', scadenzaTs: 0, scadenza: '', tipo: 'CANTIERE', veicolo: '', materiali: '', costoMat: '', noleggio: false, costoNol: '', note: '', mancanti: [], tratti: [], orari: [], locale: true, visibileA: '' });
       }
       const v = per(p.da ? it.id : p.voce);
       if (!v || v.stato !== 'PROGRAMMATO') return;
-      const m = minDa(hhmm(it.creatoIl));
-      out.filter(x => x.utente === v.utente && x.stato === 'IN_CORSO' && x.id !== v.id && x.data === v.data).forEach(x => {
-        const mf = Math.max(m, minDa(x.inizio));
-        x.fine = hmDaMin(mf); x.ore = r2((mf - minDa(x.inizio)) / 60); x.stato = 'BOZZA'; x.chiusura = 'CAMBIO';
-      });
-      const ts = Math.floor(it.creatoIl / 60000) * 60000;
-      v.stato = 'IN_CORSO'; v.inizio = hhmm(ts); v.scadenzaTs = ts + finestraOre() * 3600000;
-      v.scadenza = hhmm(v.scadenzaTs) + (dmy(new Date(v.scadenzaTs)) !== v.data ? ' del ' + dmy(new Date(v.scadenzaTs)) : '');
-    } else if (it.tipo === 'calFine') {
+      avvioLocale(out, v, it, p.precedente);
+    } else if (it.tipo === 'calRiprendi') {
+      const v = per(p.voce);
+      if (!v || v.stato !== 'IN_PAUSA') return;
+      avvioLocale(out, v, it, p.precedente);
+    } else if (it.tipo === 'calPausa') {
       const v = per(p.voce);
       if (!v || v.stato !== 'IN_CORSO') return;
+      pausaLocale(v, Math.max(minDa(hhmm(it.creatoIl)), minDa(v.inizio)));
+    } else if (it.tipo === 'calFine') {
+      const v = per(p.voce);
+      if (!v) return;
+      if (v.stato === 'IN_PAUSA') {                    // si conclude all'orario della pausa
+        const ult = v.tratti[v.tratti.length - 1].split('-');
+        v.tratti = v.tratti.slice(0, -1); v.inizio = ult[0]; v.fine = ult[1]; v.stato = 'BOZZA'; v.chiusura = 'PAUSA';
+        v.ore = oreTr(trDa(v).concat([[minDa(ult[0]), minDa(ult[1])]]));
+        return;
+      }
+      if (v.stato !== 'IN_CORSO') return;
       const mf = p.modo === 'ALTRO' ? minDa(p.ora) : minDa(hhmm(it.creatoIl));
       if (mf === null || mf <= minDa(v.inizio)) return;
-      v.fine = hmDaMin(mf); v.ore = r2((mf - minDa(v.inizio)) / 60); v.stato = 'BOZZA'; v.chiusura = p.modo === 'ALTRO' ? 'ALTRO' : 'ORA';
+      v.ore = r2(oreTr(trDa(v)) + (mf - minDa(v.inizio)) / 60); v.fine = hmDaMin(mf); v.stato = 'BOZZA'; v.chiusura = p.modo === 'ALTRO' ? 'ALTRO' : 'ORA';
     } else if (it.tipo === 'calOrari') {
       const v = per(p.voce);
       if (!v) return;
-      v.inizio = p.inizio; v.fine = p.fine; v.ore = r2((minDa(p.fine) - minDa(p.inizio)) / 60); v.stato = 'BOZZA'; v.chiusura = 'MASTER';
+      v.tratti = []; v.inizio = p.inizio; v.fine = p.fine; v.ore = r2((minDa(p.fine) - minDa(p.inizio)) / 60); v.stato = 'BOZZA'; v.chiusura = 'MASTER';
     } else if (it.tipo === 'bozzaSalva') {
       const v = per(p.voce);
       if (!v || v.stato !== 'BOZZA') return;
@@ -356,7 +401,7 @@ function applicaCoda(base, coda) {
       if (v) v.stato = 'INVIATO';
     }
   });
-  out.forEach(v => { if (v.stato === 'BOZZA') v.mancanti = mancantiBozza(v); });
+  out.forEach(v => { ricalcolaOrari(v); if (v.stato === 'BOZZA') { v.mancanti = mancantiBozza(v); v.breve = durataBreve(v); } });
   return out;
 }
 /** visibilità: '' (solo io) | '*' (tutti) | elenco di nomi -> testo come sul server */
@@ -424,7 +469,7 @@ function selezioneConFiltro(opzioni, valore) {
 }
 const segna = (el, err) => el.classList.toggle('err-campo', !!err);
 const vuoto = (icona, testo, bottone) => h('div', { class: 'vuoto-msg' }, ico(icona), h('div', {}, testo), bottone || null);
-const chip = stato => h('span', { class: 'chip ' + stato.toLowerCase() }, { PROGRAMMATO: 'Da fare', IN_CORSO: 'In corso', BOZZA: 'Bozza', INVIATO: 'Inviato' }[stato] || stato);
+const chip = stato => h('span', { class: 'chip ' + stato.toLowerCase() }, { PROGRAMMATO: 'Da fare', IN_CORSO: 'In corso', IN_PAUSA: 'In pausa', BOZZA: 'Bozza', INVIATO: 'Inviato' }[stato] || stato);
 
 // ============================================================ ACCESSO
 function vistaLogin(messaggio) {
@@ -473,7 +518,7 @@ function vistaHome() {
       h('div', { class: 'sint' }, h('span', {}, voci.length + (voci.length === 1 ? ' lavoro oggi' : ' lavori oggi')),
         inCorso ? h('span', {}, '● in corso: ' + (inCorso.cliente || inCorso.lavoro)) : null,
         nBozze ? h('span', {}, nBozze + (nBozze === 1 ? ' bozza da completare' : ' bozze da completare')) : null)),
-    vecchioServer ? h('div', { class: 'banner errore' }, 'Il server (Apps Script) non è aggiornato alla versione 5.2: ripubblica il codice come da istruzioni.') : null,
+    vecchioServer ? h('div', { class: 'banner errore' }, 'Il server (Apps Script) non è aggiornato alla versione 5.3: ripubblica il codice come da istruzioni.') : null,
     scaduta && navigator.onLine ? h('div', { class: 'banner' }, 'Sessione scaduta: accedi di nuovo per inviare i dati.', bottoneAccesso) : null,
     h('div', { class: 'griglia' },
       tile('calendario', 'Calendario lavori', () => vai(vistaCalendario)),
@@ -501,8 +546,10 @@ function vistaCalendario() {
   if (!S.cal.giorno) S.cal.giorno = inizioGiorno(new Date());
   disegnaCalendario();
   if (navigator.onLine && !S.cal.utente) {
-    const prima = JSON.stringify(S.vociBase);
-    aggiornaVoci().then(() => { if (JSON.stringify(S.vociBase) !== prima && S.pila.length && S.pila[S.pila.length - 1][0] === vistaCalendario) disegnaCalendario(); }).catch(() => { });
+    const prima = JSON.stringify(S.vociBase), primaT = JSON.stringify(S.statoTutti);
+    const ancora = () => S.pila.length && S.pila[S.pila.length - 1][0] === vistaCalendario;
+    aggiornaVoci().then(() => { if (JSON.stringify(S.vociBase) !== prima && ancora()) disegnaCalendario(); }).catch(() => { });
+    aggiornaStatoTutti().then(() => { if (JSON.stringify(S.statoTutti) !== primaT && ancora()) disegnaCalendario(); });
   }
 }
 function disegnaCalendario() {
@@ -512,9 +559,9 @@ function disegnaCalendario() {
   const tutte = vociVisibili().filter(v => v.utente === (S.cal.utente || S.utente.nome));
   const delGiorno = tutte.filter(v => v.data === dG).sort(ordina);
   const aperte = eOggi ? tutte.filter(v => v.stato === 'IN_CORSO' && v.data !== dG) : [];
-  const miaAttiva = x => vociOwn().some(m => m.lavoro === x.lavoro && m.data === x.data && (m.stato === 'PROGRAMMATO' || m.stato === 'IN_CORSO'));
+  const miaAttiva = x => vociOwn().some(m => m.lavoro === x.lavoro && m.data === x.data && (m.stato === 'PROGRAMMATO' || m.stato === 'IN_CORSO' || m.stato === 'IN_PAUSA'));
   const condDelGiorno = mio ? S.condivise.filter(v => v.data === dG && !miaAttiva(v)).sort(ordina) : [];
-  const oreTot = r2(delGiorno.filter(v => v.stato === 'BOZZA' || v.stato === 'INVIATO').reduce((t, v) => t + (v.ore || 0), 0));
+  const oreTot = r2(delGiorno.filter(v => v.stato === 'BOZZA' || v.stato === 'INVIATO' || v.stato === 'IN_PAUSA').reduce((t, v) => t + (v.ore || 0), 0));
   const selUtente = master ? h('select', { onchange: async e => {
     S.cal.utente = e.target.value;
     if (S.cal.utente) { try { const d = await chiama('calendario', { perConto: '*' }); S.vociAltro = d.voci; } catch (x) { avviso('Serve la connessione per vedere il calendario di un collega', true); S.cal.utente = ''; } }
@@ -532,17 +579,41 @@ function disegnaCalendario() {
     aperte.length ? h('div', { class: 'banner' }, 'Lavoro ancora in corso da un altro giorno: toccalo per registrare la fine.') : null,
     aperte.map(cartaVoce),
     delGiorno.length ? delGiorno.map(cartaVoce) : (aperte.length || condDelGiorno.length ? null : vuoto('calendario', 'Nessun lavoro in programma per questo giorno.')),
-    condDelGiorno.length ? [h('h3', { class: 'sez-cond' }, 'Programma condiviso da altri utenti'), condDelGiorno.map(cartaCondivisa)] : null,
+    condDelGiorno.length ? [h('h3', { class: 'sez-cond' }, master ? 'Programma degli altri utenti' : 'Programma condiviso da altri utenti'), condDelGiorno.map(cartaCondivisa)] : null,
+    master && mio ? sezioneStato(dG) : null,
     oreTot > 0 ? h('div', { class: 'totale-giorno' }, h('span', {}, 'Ore registrate nel giorno'), h('span', {}, oreIT(oreTot) + ' h')) : null,
     puoAggiungere ? h('button', { class: 'pieno', onclick: () => apriAggiungi(g) }, ico('plus'), 'Aggiungi cliente / lavoro') : null,
-    h('p', { class: 'aiuto centro', style: 'margin-top:14px' }, 'Il calendario è solo dell\'app: non usa né modifica Google Calendar. I tasti di inizio e fine lavoro si attivano solo nella giornata in corso.')
+    h('p', { class: 'aiuto centro', style: 'margin-top:14px' }, 'Il calendario è solo dell\'app: non usa né modifica Google Calendar. I tasti di inizio, pausa e fine lavoro si attivano solo nella giornata in corso.')
   ], { indietro: true });
 }
+/** Testo di stato di una voce (senza il limite di fine), usato nelle schede e nello stato lavori del master */
+function descTempo(v) {
+  const prima = (v.tratti || []).length ? v.tratti.map(fmtOr).join(' + ') + ' · ' : '';
+  if (v.stato === 'PROGRAMMATO') return 'Da avviare';
+  if (v.stato === 'IN_CORSO') return prima + (v.tratti && v.tratti.length ? 'ripreso alle ' : 'iniziato alle ') + v.inizio;
+  if (v.stato === 'IN_PAUSA') return 'In pausa · ' + testoOrari(v) + ' · ' + oreIT(v.ore) + ' h finora';
+  return testoOrari(v) + ' · ' + oreIT(v.ore) + ' h' + (v.chiusura === 'AUTO' ? ' (fine automatica)' : '');
+}
+/** Solo master: per il giorno scelto, per ogni lavoro tutti gli utenti con il loro stato (da fare, in corso, pausa, concluso) */
+function sezioneStato(dG) {
+  const tutti = (S.statoTutti || []).filter(v => v.data === dG);
+  const gruppi = {};
+  tutti.forEach(v => { (gruppi[v.lavoro] = gruppi[v.lavoro] || []).push(v); });
+  const nomi = Object.keys(gruppi).sort((a, b) => ((gruppi[a][0].cliente || a)).localeCompare(gruppi[b][0].cliente || b, 'it'));
+  const conta = st => tutti.filter(v => v.stato === st).length;
+  return h('details', { class: 'stato-lav', open: true },
+    h('summary', {}, 'Stato lavori del giorno · tutti gli utenti', h('small', {}, S.statoTutti === null ? 'serve la connessione' :
+      conta('IN_CORSO') + ' in corso · ' + conta('IN_PAUSA') + ' in pausa · ' + (conta('BOZZA') + conta('INVIATO')) + ' conclusi · ' + conta('PROGRAMMATO') + ' da avviare')),
+    S.statoTutti === null ? h('p', { class: 'aiuto' }, 'Collegati a Internet per vedere chi ha registrato inizio, pausa o fine.') : null,
+    nomi.map(et => { const g = gruppi[et].slice().sort(ordina); return h('div', { class: 'sl-gruppo' },
+      h('b', {}, g[0].cliente || et), g[0].nome ? h('small', {}, ' · ' + g[0].nome) : null,
+      g.map(v => h('div', { class: 'sl-riga' }, h('span', { class: 'sl-u' }, v.utente), chip(v.stato), h('small', {}, descTempo(v))))); }),
+    S.statoTutti !== null && !nomi.length ? h('p', { class: 'aiuto' }, 'Nessuna attività registrata per questo giorno.') : null,
+    h('button', { class: 'sec mini-b', onclick: async () => { await aggiornaStatoTutti(); disegnaCalendario(); } }, 'Aggiorna'));
+}
 function cartaVoce(v) {
-  let tempo = '';
-  if (v.stato === 'PROGRAMMATO') tempo = 'Da avviare';
-  else if (v.stato === 'IN_CORSO') tempo = 'Iniziato alle ' + v.inizio + ' · fine entro le ' + (v.scadenza || '');
-  else tempo = v.inizio + ' → ' + v.fine + ' · ' + oreIT(v.ore) + ' h' + (v.chiusura === 'AUTO' ? ' (fine automatica)' : '');
+  let tempo = descTempo(v);
+  if (v.stato === 'IN_CORSO') tempo += ' · fine entro le ' + (v.scadenza || '');
   return h('button', { class: 'voce s-' + v.stato.toLowerCase(), onclick: () => apriMenuVoce(v) },
     h('div', { class: 'testa' }, h('b', {}, v.cliente || v.lavoro), chip(v.stato)),
     v.nome ? h('div', { class: 'sub' }, v.nome + (v.origine === 'SOPRALLUOGO' ? ' · sopralluogo' : '')) : null,
@@ -552,7 +623,7 @@ function cartaVoce(v) {
 }
 /** Attività di un altro utente resa visibile a me: sola lettura */
 function cartaCondivisa(v) {
-  let tempo = v.stato === 'PROGRAMMATO' ? 'Da avviare' : v.stato === 'IN_CORSO' ? 'In corso dalle ' + v.inizio : v.inizio + ' → ' + v.fine + ' · ' + oreIT(v.ore) + ' h';
+  let tempo = v.stato === 'PROGRAMMATO' ? 'Da avviare' : v.stato === 'IN_CORSO' ? 'In corso dalle ' + v.inizio : v.stato === 'IN_PAUSA' ? 'In pausa' : testoOrari(v) + ' · ' + oreIT(v.ore) + ' h';
   return h('button', { class: 'voce condivisa s-' + v.stato.toLowerCase(), onclick: () => apriMenuCondivisa(v) },
     h('div', { class: 'testa' }, h('b', {}, v.cliente || v.lavoro), chip(v.stato)),
     v.nome ? h('div', { class: 'sub' }, v.nome) : null,
@@ -587,7 +658,8 @@ function sceltaVisibilita(iniziale) {
   const lista = h('div', { class: 'vis-lista', hidden: modo0 !== 'alcuni' }, colleghi.length ? colleghi.map((n, i) => h('label', { class: 'spunta' }, checks[i], n)) : h('div', { class: 'aiuto' }, 'Nessun altro utente attivo.'));
   [rs, rt, ra].forEach(r => r.addEventListener('change', () => { lista.hidden = !ra.checked; }));
   const el = h('div', { class: 'vis-box' }, h('label', {}, 'Chi può vedere questa attività oltre a te?'),
-    h('div', { class: 'radio vert' }, h('label', {}, rs, 'Solo io'), h('label', {}, rt, 'Tutti gli utenti'), h('label', {}, ra, 'Solo alcuni utenti')), lista);
+    h('div', { class: 'radio vert' }, h('label', {}, rs, 'Solo io'), h('label', {}, rt, 'Tutti gli utenti'), h('label', {}, ra, 'Solo alcuni utenti')), lista,
+    S.utente && S.utente.ruolo !== 'MASTER' ? h('div', { class: 'aiuto' }, 'I master vedono comunque tutte le attività degli utenti base.') : null);
   return { el: el, valore: () => (rt.checked ? '*' : ra.checked ? checks.filter(c => c.checked).map(c => c.value) : '') };
 }
 function apriVisibilita(v) {
@@ -640,8 +712,12 @@ function apriMenuVoce(v) {
   if (mio) {
     corpo.append(h('button', { class: 'az avvia', disabled: !(eOggi && v.stato === 'PROGRAMMATO'), onclick: () => { chiudiSheet(); registraInizio(v); } }, ico('play'),
       h('div', {}, 'Registra orario inizio lavoro', h('small', {}, v.stato === 'PROGRAMMATO' ? (eOggi ? 'Registra l\'ora e i minuti attuali' : 'Attivo solo nella giornata in corso') : 'Già registrato'))));
-    corpo.append(h('button', { class: 'az ferma', disabled: v.stato !== 'IN_CORSO', onclick: () => { chiudiSheet(); apriFine(v); } }, ico('stop'),
-      h('div', {}, 'Registra orario fine lavoro', h('small', {}, v.stato === 'IN_CORSO' ? 'Ora attuale oppure un altro orario dello stesso giorno' : 'Prima registra l\'inizio'))));
+    if (v.stato === 'IN_CORSO') corpo.append(h('button', { class: 'az pausa', onclick: () => { chiudiSheet(); registraPausa(v); } }, ico('pausa'),
+      h('div', {}, 'Metti in pausa', h('small', {}, 'Sospende il conteggio ore: potrai riprenderlo oggi prima di registrare la fine'))));
+    if (v.stato === 'IN_PAUSA') corpo.append(h('button', { class: 'az avvia', disabled: !eOggi, onclick: () => { chiudiSheet(); registraRiprendi(v); } }, ico('play'),
+      h('div', {}, 'Riprendi il lavoro', h('small', {}, eOggi ? 'Riattiva il conteggio delle ore da adesso' : 'Attivo solo nella giornata in corso'))));
+    corpo.append(h('button', { class: 'az ferma', disabled: v.stato !== 'IN_CORSO' && v.stato !== 'IN_PAUSA', onclick: () => { chiudiSheet(); if (v.stato === 'IN_PAUSA') concludiPausa(v); else apriFine(v); } }, ico('stop'),
+      h('div', {}, v.stato === 'IN_PAUSA' ? 'Concludi il lavoro' : 'Registra orario fine lavoro', h('small', {}, v.stato === 'IN_CORSO' ? 'Ora attuale oppure un altro orario dello stesso giorno' : v.stato === 'IN_PAUSA' ? 'Fine all\'orario della pausa, senza riprendere' : 'Prima registra l\'inizio'))));
     corpo.append(h('button', { class: 'az', disabled: v.stato !== 'BOZZA', onclick: () => { chiudiSheet(); vai(vistaBozza, v.id); } }, ico('rapportini'), h('div', {}, 'Completa rapportino', h('small', {}, v.stato === 'BOZZA' ? 'Apre la bozza nella sezione Rapportini' : v.stato === 'INVIATO' ? 'Già inviato' : 'Disponibile dopo inizio e fine lavoro'))));
   }
   if ((mio || master) && v.stato !== 'INVIATO') {
@@ -650,30 +726,68 @@ function apriMenuVoce(v) {
   if (master && v.stato !== 'INVIATO') {
     corpo.append(h('button', { class: 'az', onclick: () => { chiudiSheet(); apriOrariMaster(v); } }, ico('matita'), h('div', {}, 'Imposta orari (solo master)', h('small', {}, 'Inserisce inizio e fine di un giorno qualsiasi'))));
   }
-  if ((v.stato === 'PROGRAMMATO' && (mio || master)) || (master && v.stato !== 'INVIATO')) {
+  const scarto = v.stato === 'BOZZA' && durataBreve(v);
+  if ((v.stato === 'PROGRAMMATO' && (mio || master)) || (master && v.stato !== 'INVIATO') || (scarto && mio)) {
     corpo.append(h('button', { class: 'peri', onclick: async () => {
       chiudiSheet();
-      if (!(await modale('Eliminare dal calendario?', v.lavoro, [{ t: 'Elimina', v: true, classe: 'peri' }, { t: 'Annulla', v: false, classe: 'sec' }]))) return;
+      if (!(await modale(scarto ? 'Scartare la registrazione?' : 'Eliminare dal calendario?', scarto ? [v.lavoro, 'Durata inferiore a 15 minuti: il rapportino non può essere completato. La registrazione verrà eliminata.'] : v.lavoro, [{ t: scarto ? 'Scarta' : 'Elimina', v: true, classe: 'peri' }, { t: 'Annulla', v: false, classe: 'sec' }]))) return;
       const r = await eseguiOp('calElimina', { voce: v.id });
       if (r.esito === 'errore') avviso(r.errore, true);
       if (S.cal.utente) { try { S.vociAltro = (await chiama('calendario', { perConto: '*' })).voci; } catch (e) { /* ignora */ } }
       disegnaCalendario();
-    } }, ico('trash'), 'Elimina dal calendario'));
+    } }, ico('trash'), scarto ? 'Scarta registrazione' : 'Elimina dal calendario'));
   }
   sheet(v.cliente || v.lavoro, (v.nome ? v.nome + ' · ' : '') + v.data + (v.utente !== S.utente.nome ? ' · ' + v.utente : ''), corpo);
 }
 
+/** Se è già in corso un altro lavoro (stesso giorno) chiede cosa farne: pausa, conclusione o annulla. Ritorna 'PAUSA' | 'FINE' | '' | null (annullato) */
+async function sceltaPrecedente(v, verbo) {
+  const io = S.utente.nome;
+  const altra = vociOwn().find(x => x.utente === io && x.stato === 'IN_CORSO' && x.id !== v.id && x.data === v.data);
+  if (!altra) return '';
+  const nome = altra.cliente || altra.lavoro;
+  return modale('Hai già un lavoro in corso', [
+    '«' + nome + '» è in corso dalle ' + altra.inizio + '.',
+    'Prima di ' + verbo + ' «' + (v.cliente || v.lavoro) + '» scegli cosa fare:',
+    [h('b', {}, 'Metti in pausa'), ': sospende il conteggio ore, potrai riprenderlo nella stessa giornata prima di registrarne la fine.'],
+    [h('b', {}, 'Concludi'), ': registra la fine con l\'orario di adesso.']
+  ], [{ t: 'Metti in pausa «' + nome + '»', v: 'PAUSA' }, { t: 'Concludi «' + nome + '»', v: 'FINE', classe: 'sec' }, { t: 'Annulla', v: null, classe: 'sec' }]);
+}
+async function registraRiprendi(v) {
+  const prec = await sceltaPrecedente(v, 'riprendere');
+  if (prec === null) return;
+  const r = await eseguiOp('calRiprendi', { voce: v.id, precedente: prec });
+  if (r.esito === 'errore') { avviso(r.errore, true); disegnaCalendario(); return; }
+  disegnaCalendario();
+  avviso(r.esito === 'coda' ? 'Ripresa salvata sul telefono: partirà appena c\'è connessione' : 'Lavoro ripreso: il conteggio ore è di nuovo attivo');
+}
+async function registraPausa(v) {
+  const r = await eseguiOp('calPausa', { voce: v.id });
+  if (r.esito === 'errore') { avviso(r.errore, true); disegnaCalendario(); return; }
+  disegnaCalendario();
+  avviso(r.esito === 'coda' ? 'Pausa salvata sul telefono: partirà appena c\'è connessione' : 'Lavoro in pausa: riprendilo oggi dal calendario, oppure concludilo');
+}
+async function concludiPausa(v) {
+  const ult = (v.tratti || []).slice(-1)[0] || '';
+  if (!(await modale('Concludere il lavoro?', [(v.cliente || v.lavoro) + ' · ' + testoOrari(v) + ' · ' + oreIT(v.ore) + ' ore.', 'La fine sarà registrata all\'orario della pausa' + (ult ? ' (' + ult.split('-')[1] + ')' : '') + ' e il rapportino diventerà una bozza.'],
+    [{ t: 'Concludi', v: true }, { t: 'Annulla', v: false, classe: 'sec' }]))) return;
+  registraFine(v, 'ORA');
+}
 async function registraInizio(v) {
-  const r = await eseguiOp('calInizio', v.condivisa ? { da: v.id } : { voce: v.id });
+  const prec = await sceltaPrecedente(v, 'iniziare');
+  if (prec === null) return;
+  const r = await eseguiOp('calInizio', Object.assign(v.condivisa ? { da: v.id } : { voce: v.id }, prec ? { precedente: prec } : {}));
   if (r.esito === 'errore') { avviso(r.errore, true); disegnaCalendario(); return; }
   const lista = vociOwn().find(x => x.id === (v.condivisa ? r.it.id : v.id)) || {};
   let inizio = (r.dati && r.dati.inizio) || lista.inizio || hhmm(r.it.creatoIl);
   let scad = (r.dati && r.dati.scadenza) || lista.scadenza || '';
   const chiusi = (r.dati && r.dati.chiusi) || [];
+  const pausati = (r.dati && r.dati.pausati) || (prec === 'PAUSA' ? vociOwn().filter(x => x.stato === 'IN_PAUSA' && x.data === v.data) : []);
   disegnaCalendario();
   await modale('Inizio lavoro registrato', [
     'Inizio alle ' + inizio + ' · ' + (v.cliente || v.lavoro),
     chiusi.length ? 'Il lavoro precedente (' + chiusi.map(c => c.lavoro).join(', ') + ') è stato chiuso con questo orario (' + chiusi.map(c => oreIT(c.ore) + ' h').join(', ') + ').' : null,
+    pausati.length ? 'Il lavoro precedente (' + pausati.map(c => c.lavoro).join(', ') + ') è in pausa: puoi riprenderlo oggi dal calendario prima di registrarne la fine.' : null,
     h('b', {}, 'La fine lavoro va registrata entro le ' + scad + ' (' + finestraOre() + ' ore).'),
     'Se entro quell\'orario non la registri, la fine verrà impostata automaticamente: le ore lavorate saranno quelle che mancano per arrivare al massimo di ' + maxOreGiorno() + ' ore complessive nella giornata, tolte quelle già registrate.',
     r.esito === 'coda' ? 'Sei offline: l\'operazione è salvata sul telefono e partirà appena c\'è connessione.' : null
@@ -706,7 +820,7 @@ async function registraFine(v, modo, ora) {
   disegnaCalendario();
   const stesso = v.data === dmy(new Date());
   const scelta = await modale('Fine lavoro registrata', [
-    (v.cliente || v.lavoro) + ': ' + v.inizio + ' → ' + (aggiornata.fine || '') + ' · ' + oreIT(ore || 0) + ' ore lavorate.',
+    (v.cliente || v.lavoro) + ': ' + testoOrari(aggiornata.orari && aggiornata.orari.length ? aggiornata : { inizio: v.inizio, fine: aggiornata.fine }) + ' · ' + oreIT(ore || 0) + ' ore lavorate.',
     'Il rapportino è ora una bozza nella sezione Rapportini. Cosa vuoi fare?',
     r.esito === 'coda' ? 'Sei offline: l\'operazione partirà appena c\'è connessione.' : null
   ], [stesso ? { t: 'Prosegui con la compilazione', v: 'avanti' } : null, { t: 'Salva bozza', v: 'bozza', classe: stesso ? 'sec' : 'pieno' }].filter(Boolean));
@@ -747,8 +861,8 @@ async function vistaRapportini() {
     voci.length ? voci.map(v => h('button', { class: 'voce s-bozza', onclick: () => vai(vistaBozza, v.id) },
       h('div', { class: 'testa' }, h('b', {}, v.cliente || v.lavoro), h('span', { class: 'chip bozza' }, v.data)),
       v.nome ? h('div', { class: 'sub' }, v.nome + (v.utente !== S.utente.nome ? ' · ' + v.utente : '')) : null,
-      h('div', { class: 'tempo' }, v.inizio + ' → ' + v.fine + ' · ' + oreIT(v.ore) + ' h'),
-      v.mancanti && v.mancanti.length ? h('div', { class: 'man' }, 'Da completare: ' + v.mancanti.join(', ')) : h('div', { class: 'man', style: 'color:var(--ok)' }, 'Pronta per l\'invio')))
+      h('div', { class: 'tempo' }, testoOrari(v) + ' · ' + oreIT(v.ore) + ' h'),
+      durataBreve(v) ? h('div', { class: 'man' }, 'Meno di 15 minuti: non completabile, da scartare') : v.mancanti && v.mancanti.length ? h('div', { class: 'man' }, 'Da completare: ' + v.mancanti.join(', ')) : h('div', { class: 'man', style: 'color:var(--ok)' }, 'Pronta per l\'invio')))
       : vuoto('rapportini', 'Nessuna bozza in sospeso.', h('button', { class: 'pieno', onclick: () => { S.pila = [[vistaHome]]; vai(vistaCalendario); } }, ico('calendario'), 'Vai al Calendario lavori'))
   ], { indietro: true });
 }
@@ -777,7 +891,8 @@ function vistaBozza(arg) {
   nol.addEventListener('change', () => { boxNol.hidden = !nol.checked; });
   const note = h('textarea', { placeholder: 'Esempi:\n• tipo impianto\n• lavorazioni eseguite\n• utilizzo strumentazione ricerca\n• utilizzo macchina relining\n• costi materiali / noleggi da aggiungere…', style: 'min-height:130px' });
   note.value = val('note', v.note || '');
-  const invia = h('button', { class: 'pieno', disabled: !ammessa, onclick: () => salva(true) }, 'Invia rapportino');
+  const breve = durataBreve(v);
+  const invia = h('button', { class: 'pieno', disabled: !ammessa || breve, onclick: () => salva(true) }, 'Invia rapportino');
   const btnBozza = h('button', { class: 'sec', onclick: () => salva(false) }, 'Salva bozza');
   const corpo = h('div', {});
   const leggiForm = () => ({ tipo: rP.checked ? 'PREPARAZIONE' : 'CANTIERE', veicolo: veic.value, ore: ore.value, materiali: mat.value, costoMat: costo.value, noleggio: nol.checked, costoNol: costoNol.value, note: note.value });
@@ -811,9 +926,16 @@ function vistaBozza(arg) {
   }
   corpo.append(
     h('div', { class: 'card' }, h('b', {}, v.cliente || v.lavoro), v.nome ? h('div', { class: 'muto' }, v.nome) : null,
-      h('div', { style: 'margin-top:6px;font-weight:600;color:var(--blu-scuro)' }, v.data + ' · ' + v.inizio + ' → ' + v.fine),
+      h('div', { style: 'margin-top:6px;font-weight:600;color:var(--blu-scuro)' }, v.data + ' · ' + testoOrari(v) + (v.orari && v.orari.length > 1 ? ' · totale ' + oreIT(v.ore) + ' h' : '')),
       v.chiusura === 'AUTO' ? h('div', { class: 'man', style: 'color:var(--warn);margin-top:6px' }, 'Fine impostata automaticamente (limite di ' + maxOreGiorno() + ' ore al giorno): verifica con un master se non è corretta.') : null,
       v.utente !== S.utente.nome ? h('div', { class: 'muto' }, 'Utente: ' + v.utente) : null),
+    breve ? h('div', { class: 'banner errore' }, 'Durata inferiore a 15 minuti: il rapportino non può essere completato. Se la registrazione è stata fatta per errore, scartala.',
+      h('button', { class: 'peri', style: 'margin-top:8px', onclick: async () => {
+        if (!(await modale('Scartare la registrazione?', [v.lavoro, 'La registrazione verrà eliminata.'], [{ t: 'Scarta', v: true, classe: 'peri' }, { t: 'Annulla', v: false, classe: 'sec' }]))) return;
+        const r = await eseguiOp('calElimina', { voce: v.id });
+        if (r.esito === 'errore') { avviso(r.errore, true); return; }
+        avviso('Registrazione scartata'); indietro();
+      } }, ico('trash'), 'Scarta registrazione')) : null,
     ammessa ? null : h('div', { class: 'banner errore' }, 'Questa data non è più compilabile (solo oggi, ieri o l\'ultimo giorno lavorativo). Contatta un utente master.'),
     campo('Ore lavorate', ore, master ? 'Come master puoi modificarle.' : 'Calcolate dalle registrazioni di inizio e fine: non modificabili.'),
     h('label', {}, 'Tipo di attività *'),
@@ -946,11 +1068,43 @@ const vistaDocumenti = arg => vistaRaccolta('documento', arg && arg.lavoro);
 // ============================================================ CLIENTI / LAVORI
 function vistaClienti(opz) {
   opz = opz || {};
-  const tab = opz.tab || 'consulta';
+  const master = S.utente.ruolo === 'MASTER';
+  const tab = opz.tab === 'archivio' && !master ? 'consulta' : (opz.tab || 'consulta');
+  const vaiTab = t => () => { S.pila[S.pila.length - 1][1] = Object.assign({}, opz, { tab: t }); vistaClienti(Object.assign({}, opz, { tab: t })); };
   const seg = h('div', { class: 'seg' },
-    h('button', { class: tab === 'consulta' ? 'on' : '', onclick: () => { S.pila[S.pila.length - 1][1] = Object.assign({}, opz, { tab: 'consulta' }); vistaClienti(Object.assign({}, opz, { tab: 'consulta' })); } }, 'Consulta'),
-    h('button', { class: tab === 'nuovo' ? 'on' : '', onclick: () => { S.pila[S.pila.length - 1][1] = Object.assign({}, opz, { tab: 'nuovo' }); vistaClienti(Object.assign({}, opz, { tab: 'nuovo' })); } }, 'Nuovo cliente / lavoro'));
-  mostra('Clienti / Lavori', [seg, tab === 'consulta' ? corpoConsulta() : corpoNuovo(opz)], { indietro: true });
+    h('button', { class: tab === 'consulta' ? 'on' : '', onclick: vaiTab('consulta') }, 'Consulta'),
+    h('button', { class: tab === 'nuovo' ? 'on' : '', onclick: vaiTab('nuovo') }, 'Nuovo cliente / lavoro'),
+    master ? h('button', { class: tab === 'archivio' ? 'on' : '', onclick: vaiTab('archivio') }, 'Lavori archiviati') : null);
+  mostra('Clienti / Lavori', [seg, tab === 'consulta' ? corpoConsulta() : tab === 'archivio' ? corpoArchivio() : corpoNuovo(opz)], { indietro: true });
+}
+/** Chiusura e riapertura richiedono la connessione: l'esito (e il consuntivo) li decide il server */
+async function cambiaStatoLavoro(l, stato) {
+  if (!navigator.onLine) { avviso('Serve la connessione per questa operazione', true); return; }
+  const chiudi = stato === 'CHIUSO';
+  const ok = await modale(chiudi ? 'Segnare il lavoro come concluso?' : 'Riaprire il lavoro?', chiudi
+    ? [l.nome, 'Il lavoro esce dall\'elenco e viene archiviato; le attività programmate e mai avviate vengono tolte dal calendario e viene generato il consuntivo. Non è possibile se ci sono lavori in corso o rapportini ancora da inviare. Per riaprirlo servirà la sezione «Lavori archiviati».']
+    : [l.nome, 'Il lavoro torna attivo e selezionabile da tutti gli utenti.'],
+    [{ t: chiudi ? 'Segna come concluso' : 'Riapri lavoro', v: true, classe: chiudi ? 'peri' : 'pieno' }, { t: 'Annulla', v: false, classe: 'sec' }]);
+  if (!ok) return;
+  const r = await eseguiOp('lavoroStato', { lavoro: l.etichetta, stato: stato });
+  if (r.esito === 'errore') { await modale('Operazione non eseguita', r.errore, [{ t: 'OK', v: true }]); return; }
+  try { await caricaAnagrafica(); await caricaSessione(); S.archivio = null; } catch (e) { /* si aggiorna alla prossima apertura */ }
+  avviso(chiudi ? 'Lavoro concluso e archiviato' : 'Lavoro riaperto');
+  rinfresca();
+}
+function corpoArchivio() {
+  const box = h('div', {}, h('p', { class: 'aiuto' }, 'Caricamento…'));
+  const disegna = lista => box.replaceChildren(
+    h('p', { class: 'aiuto' }, 'Lavori conclusi, divisi per cliente. Da qui (e solo da qui) un lavoro si può riaprire.'),
+    ...(lista.length ? lista.map(c => h('details', { class: 'cli' },
+      h('summary', {}, h('div', {}, c.nome), h('span', { class: 'chip' }, c.lavori.length + (c.lavori.length === 1 ? ' lavoro' : ' lavori'))),
+      h('div', { class: 'cli-corpo' }, c.lavori.map(l => h('div', { class: 'lav' }, l.nome,
+        h('small', {}, [l.tipologia, l.indirizzo, l.chiusoIl ? 'chiuso il ' + l.chiusoIl : ''].filter(Boolean).join(' · ')),
+        h('div', { class: 'lav-az' }, l.foto ? h('a', { class: 'lnk-foto', href: l.foto, target: '_blank', rel: 'noopener' }, ico('foto'), 'Cartella foto') : null,
+          h('button', { class: 'sec mini-b', onclick: () => cambiaStatoLavoro(l, 'ATTIVO') }, 'Riapri lavoro'))))))) : [vuoto('clienti', 'Nessun lavoro archiviato.')]));
+  if (!navigator.onLine) { box.replaceChildren(h('p', { class: 'aiuto' }, 'Serve la connessione per consultare i lavori archiviati.')); return box; }
+  chiama('archivio').then(a => { S.archivio = a; disegna(a); }).catch(e => box.replaceChildren(h('p', { class: 'aiuto' }, (e && e.errore) || 'Impossibile caricare l\'archivio')));
+  return box;
 }
 function corpoConsulta() {
   const lista = h('div', {});
@@ -973,7 +1127,10 @@ function schedaCliente(c) {
       c.tel.map(t => h('div', { class: 'r' }, ico('tel'), h('a', { href: 'tel:' + t.replace(/[^\d+]/g, '') }, t))),
       c.email ? h('div', { class: 'r' }, ico('mail'), h('a', { href: 'mailto:' + c.email }, c.email)) : null,
       h('b', {}, 'Lavori attivi'),
-      c.lavori.length ? c.lavori.map(l => h('div', { class: 'lav' }, l.nome, h('small', {}, [l.tipologia, l.indirizzo].filter(Boolean).join(' · ')))) : h('div', { class: 'muto' }, 'Nessun lavoro attivo')));
+      c.lavori.length ? c.lavori.map(l => h('div', { class: 'lav' }, l.nome, h('small', {}, [l.tipologia, l.indirizzo].filter(Boolean).join(' · ')),
+        l.foto || S.utente.ruolo === 'MASTER' ? h('div', { class: 'lav-az' },
+          l.foto ? h('a', { class: 'lnk-foto', href: l.foto, target: '_blank', rel: 'noopener' }, ico('foto'), 'Cartella foto del lavoro') : null,
+          S.utente.ruolo === 'MASTER' ? h('button', { class: 'sec mini-b', onclick: () => cambiaStatoLavoro(l, 'CHIUSO') }, 'Segna come concluso') : null) : null)) : h('div', { class: 'muto' }, 'Nessun lavoro attivo')));
 }
 function corpoNuovo(opz) {
   const d = S.dati;
@@ -1102,6 +1259,9 @@ function descrizione(it) {
     case 'calElimina': return '📅 Calendario: eliminazione · ' + nomeV();
     case 'calInizio': return '▶ Inizio lavoro ' + hhmm(it.creatoIl) + ' · ' + nomeV();
     case 'calFine': return '■ Fine lavoro ' + (p.modo === 'ALTRO' ? p.ora : hhmm(it.creatoIl)) + ' · ' + nomeV();
+    case 'calPausa': return '⏸ Pausa lavoro ' + hhmm(it.creatoIl) + ' · ' + nomeV();
+    case 'calRiprendi': return '▶ Ripresa lavoro ' + hhmm(it.creatoIl) + ' · ' + nomeV();
+    case 'lavoroStato': return (p.stato === 'ATTIVO' ? '♻ Riapertura lavoro · ' : '✔ Lavoro concluso · ') + p.lavoro;
     case 'calOrari': return '🕒 Orari master · ' + nomeV();
     case 'foto': return '📷 Foto · ' + p.lavoro + ' · ' + fmtKB(it.blob ? it.blob.size : 0);
     case 'documento': return '🧾 ' + (p.tipoDoc || 'Documento') + ' · ' + p.lavoro + ' · ' + fmtKB(it.blob ? it.blob.size : 0);
