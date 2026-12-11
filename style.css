@@ -187,3 +187,20 @@ details.cli[open] summary { border-bottom: 1px solid #eef1f7; }
 .lnk-foto { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--blu); text-decoration: none; padding: 6px 10px; border-radius: 10px; background: var(--blu-chiaro); }
 .lnk-foto .ico { width: 18px; height: 18px; }
 .az.pausa { background: #ede9fe; color: #4c1d95; } .az.pausa .ico { color: #7c3aed; }
+
+/* v5.5: assenze e vista settimanale */
+.banner.assenza { background: #ecfdf5; border-color: #86efac; color: #166534; font-weight: 600; }
+.sett-giorno { width: 100%; text-align: left; display: block; border: 0; border-left: 5px solid #cbd5e1; background: var(--carta); border-radius: 14px; padding: 11px 13px; margin: 10px 0; box-shadow: var(--ombra); color: var(--testo); }
+.sett-giorno.oggi { border-left-color: var(--blu); }
+.sg-testa { display: flex; align-items: center; gap: 8px; }
+.sg-testa b { font-size: 1.02rem; }
+.sg-testa small { margin-left: auto; color: var(--blu-scuro); font-weight: 700; }
+.sg-assenza { margin-top: 6px; padding: 5px 9px; border-radius: 9px; font-size: .88rem; font-weight: 600; }
+.sg-assenza.fer { background: #ecfdf5; color: #166534; }
+.sg-assenza.mal { background: #fef2f2; color: #991b1b; }
+.sg-riga { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--bordo, #e5e7eb); }
+.sg-riga .sg-l { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: .93rem; }
+.sg-riga small { display: block; color: var(--muto); margin-top: 2px; }
+.sg-riga.condivisa { opacity: .8; }
+.sg-nota { margin-top: 4px; font-size: .86rem; color: var(--testo); background: #f8fafc; border-radius: 8px; padding: 4px 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sg-vuoto { margin-top: 6px; color: var(--muto); font-size: .88rem; }
