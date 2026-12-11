@@ -8,8 +8,8 @@ const DEF = {
 const CFG = Object.assign({}, window.APP_CONFIG || {});
 CFG.FOTO = Object.assign({}, DEF.FOTO, CFG.FOTO || {});
 CFG.DOC = Object.assign({}, DEF.DOC, CFG.DOC || {});
-CFG.VERSIONE = '5.3.0';                        // la versione è quella dell'app, non quella scritta in config.js
-const serverVecchio = () => { const v = String((S.dati && S.dati.versioneApi) || '0').split('.').map(Number); return v[0] < 5 || (v[0] === 5 && (v[1] || 0) < 3); };
+CFG.VERSIONE = '5.4.0';                        // la versione è quella dell'app, non quella scritta in config.js
+const serverVecchio = () => { const v = String((S.dati && S.dati.versioneApi) || '0').split('.').map(Number); return v[0] < 5 || (v[0] === 5 && (v[1] || 0) < 4); };
 const S = { utente: null, dati: null, anag: [], vociBase: [], vociAltro: [], condivise: [], coda: [], token: null, tokenExp: 0, pila: [], tk: 0,
   cal: { giorno: null, utente: '' }, tmp: {}, risultati: {}, filtroBozze: '', statoTutti: null, archivio: null };
 
@@ -518,7 +518,7 @@ function vistaHome() {
       h('div', { class: 'sint' }, h('span', {}, voci.length + (voci.length === 1 ? ' lavoro oggi' : ' lavori oggi')),
         inCorso ? h('span', {}, '● in corso: ' + (inCorso.cliente || inCorso.lavoro)) : null,
         nBozze ? h('span', {}, nBozze + (nBozze === 1 ? ' bozza da completare' : ' bozze da completare')) : null)),
-    vecchioServer ? h('div', { class: 'banner errore' }, 'Il server (Apps Script) non è aggiornato alla versione 5.3: ripubblica il codice come da istruzioni.') : null,
+    vecchioServer ? h('div', { class: 'banner errore' }, 'Il server (Apps Script) non è aggiornato alla versione 5.4: ripubblica il codice come da istruzioni.') : null,
     scaduta && navigator.onLine ? h('div', { class: 'banner' }, 'Sessione scaduta: accedi di nuovo per inviare i dati.', bottoneAccesso) : null,
     h('div', { class: 'griglia' },
       tile('calendario', 'Calendario lavori', () => vai(vistaCalendario)),
@@ -1117,20 +1117,70 @@ function corpoConsulta() {
   disegna();
   return [q, h('p', { class: 'aiuto' }, S.anag.length + ' clienti in anagrafica · mostrati solo i lavori attivi'), lista];
 }
+/** Solo master: modifica dei dati del cliente (il nome resta quello di anagrafica) */
+function modificaCliente(c) {
+  if (!navigator.onLine) { avviso('Serve la connessione per modificare l\'anagrafica', true); return; }
+  const sede = h('input', { type: 'text', value: c.sede || '', autocomplete: 'off' });
+  const ubic = h('input', { type: 'text', value: c.cantiere && c.cantiere !== c.sede ? c.cantiere : '', placeholder: 'Lascia vuoto se uguale alla sede', autocomplete: 'off' });
+  const cf = h('input', { type: 'text', value: c.cf || '', autocapitalize: 'characters', autocomplete: 'off' }), piva = h('input', { type: 'text', value: c.piva || '', inputmode: 'numeric', autocomplete: 'off' });
+  const t1 = h('input', { type: 'tel', value: c.tel[0] || '' }), t2 = h('input', { type: 'tel', value: c.tel[1] || '' }), t3 = h('input', { type: 'tel', value: c.tel[2] || '' });
+  const email = h('input', { type: 'email', value: c.email || '', autocomplete: 'off' });
+  const salva = h('button', { class: 'pieno', onclick: async () => {
+    if (!sede.value.trim()) { avviso('Inserisci l\'indirizzo di residenza / sede', true); return; }
+    if (email.value.trim() && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.value.trim())) { avviso('Email del cliente non valida', true); return; }
+    salva.disabled = true; salva.textContent = 'Salvataggio…';
+    const r = await eseguiOp('clienteModifica', { cliente: c.nome, sede: sede.value.trim(), cantiere: ubic.value.trim(), cf: cf.value.trim().toUpperCase(), piva: piva.value.trim(),
+      t1: t1.value.trim(), t2: t2.value.trim(), t3: t3.value.trim(), email: email.value.trim() });
+    if (r.esito === 'errore') { avviso(r.errore, true); salva.disabled = false; salva.textContent = 'Salva modifiche'; return; }
+    chiudiSheet();
+    try { await caricaAnagrafica(); } catch (e) { /* si aggiorna alla prossima apertura */ }
+    S.tmp.apriCliente = c.nome; avviso('Dati del cliente aggiornati'); rinfresca();
+  } }, 'Salva modifiche');
+  sheet('Modifica cliente', c.nome, h('div', {},
+    h('p', { class: 'aiuto' }, 'Il nome del cliente non si modifica: è il riferimento di lavori, calendario, rapportini e cartelle.'),
+    campo('Indirizzo residenza / sede *', sede), campo('Ubicazione cantiere (se diversa)', ubic), campo('Codice fiscale', cf), campo('Partita IVA', piva),
+    campo('Telefono 1', t1), campo('Telefono 2', t2), campo('Telefono 3', t3), campo('Email del cliente', email), salva,
+    h('button', { class: 'sec', onclick: chiudiSheet }, 'Annulla')), { fisso: true });
+}
+/** Solo master: modifica di un lavoro attivo (tipologia, descrizione, indirizzo); nome e riferimento non cambiano */
+function modificaLavoro(l, c) {
+  if (!navigator.onLine) { avviso('Serve la connessione per modificare l\'anagrafica', true); return; }
+  const tip = (S.dati && S.dati.tipologie || []).slice();
+  if (l.tipologia && tip.indexOf(l.tipologia) < 0) tip.unshift(l.tipologia);
+  const tipologia = selezione(tip.map(t => [t, t]), l.tipologia || tip[0] || '');
+  const descr = h('input', { type: 'text', value: l.descr || '', placeholder: 'Utile per distinguere più lavori simili (facoltativa)' });
+  const ind = h('input', { type: 'text', value: l.indirizzo || '', placeholder: 'Solo se diverso da quello del cliente', autocomplete: 'off' });
+  const salva = h('button', { class: 'pieno', onclick: async () => {
+    if (!tipologia.value) { avviso('Scegli la tipologia di attività', true); return; }
+    salva.disabled = true; salva.textContent = 'Salvataggio…';
+    const r = await eseguiOp('lavoroModifica', { lavoro: l.etichetta, tipologia: tipologia.value, descr: descr.value.trim(), indirizzo: ind.value.trim() });
+    if (r.esito === 'errore') { avviso(r.errore, true); salva.disabled = false; salva.textContent = 'Salva modifiche'; return; }
+    chiudiSheet();
+    try { await caricaAnagrafica(); } catch (e) { /* si aggiorna alla prossima apertura */ }
+    S.tmp.apriCliente = c.nome; avviso('Lavoro aggiornato'); rinfresca();
+  } }, 'Salva modifiche');
+  sheet('Modifica lavoro', c.nome + ' · ' + l.nome, h('div', {},
+    h('p', { class: 'aiuto' }, 'Il nome e il riferimento del lavoro non cambiano (sono usati da calendario, rapportini e cartelle). Se cambi l\'indirizzo, i km del viaggio si ricalcolano da soli.'),
+    campo('Tipologia di attività *', tipologia), campo('Descrizione / riferimento', descr), campo('Indirizzo cantiere di questo lavoro', ind), salva,
+    h('button', { class: 'sec', onclick: chiudiSheet }, 'Annulla')), { fisso: true });
+}
 function schedaCliente(c) {
   const mappa = ind => 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(ind);
-  return h('details', { class: 'cli' },
+  const master = S.utente.ruolo === 'MASTER';
+  return h('details', { class: 'cli', open: S.tmp.apriCliente === c.nome },
     h('summary', {}, h('div', {}, c.nome, h('small', {}, c.sede || 'indirizzo non indicato')), h('span', { class: 'chip ' + (c.lavori.length ? 'bozza' : '') }, c.lavori.length + (c.lavori.length === 1 ? ' lavoro' : ' lavori'))),
     h('div', { class: 'cli-corpo' },
       c.sede ? h('div', { class: 'r' }, ico('pin'), h('div', {}, h('small', { class: 'muto' }, 'Sede / residenza'), h('br'), h('a', { href: mappa(c.sede), target: '_blank', rel: 'noopener' }, c.sede))) : null,
       c.cantiere && c.cantiere !== c.sede ? h('div', { class: 'r' }, ico('pin'), h('div', {}, h('small', { class: 'muto' }, 'Ubicazione cantiere'), h('br'), h('a', { href: mappa(c.cantiere), target: '_blank', rel: 'noopener' }, c.cantiere))) : null,
       c.tel.map(t => h('div', { class: 'r' }, ico('tel'), h('a', { href: 'tel:' + t.replace(/[^\d+]/g, '') }, t))),
       c.email ? h('div', { class: 'r' }, ico('mail'), h('a', { href: 'mailto:' + c.email }, c.email)) : null,
+      master ? h('div', { class: 'lav-az' }, h('button', { class: 'sec mini-b', onclick: () => modificaCliente(c) }, 'Modifica dati cliente')) : null,
       h('b', {}, 'Lavori attivi'),
       c.lavori.length ? c.lavori.map(l => h('div', { class: 'lav' }, l.nome, h('small', {}, [l.tipologia, l.indirizzo].filter(Boolean).join(' · ')),
         l.foto || S.utente.ruolo === 'MASTER' ? h('div', { class: 'lav-az' },
           l.foto ? h('a', { class: 'lnk-foto', href: l.foto, target: '_blank', rel: 'noopener' }, ico('foto'), 'Cartella foto del lavoro') : null,
-          S.utente.ruolo === 'MASTER' ? h('button', { class: 'sec mini-b', onclick: () => cambiaStatoLavoro(l, 'CHIUSO') }, 'Segna come concluso') : null) : null)) : h('div', { class: 'muto' }, 'Nessun lavoro attivo')));
+          master ? h('button', { class: 'sec mini-b', onclick: () => modificaLavoro(l, c) }, 'Modifica lavoro') : null,
+          master ? h('button', { class: 'sec mini-b', onclick: () => cambiaStatoLavoro(l, 'CHIUSO') }, 'Segna come concluso') : null) : null)) : h('div', { class: 'muto' }, 'Nessun lavoro attivo')));
 }
 function corpoNuovo(opz) {
   const d = S.dati;
