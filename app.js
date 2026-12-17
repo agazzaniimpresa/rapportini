@@ -8,7 +8,7 @@ const DEF = {
 const CFG = Object.assign({}, window.APP_CONFIG || {});
 CFG.FOTO = Object.assign({}, DEF.FOTO, CFG.FOTO || {});
 CFG.DOC = Object.assign({}, DEF.DOC, CFG.DOC || {});
-CFG.VERSIONE = '6.0.2';                        // la versione è quella dell'app, non quella scritta in config.js
+CFG.VERSIONE = '6.0.3';                        // la versione è quella dell'app, non quella scritta in config.js
 const serverVecchio = () => { const v = String((S.dati && S.dati.versioneApi) || '0').split('.').map(Number); return v[0] < 6; };
 const S = { utente: null, dati: null, anag: [], vociBase: [], vociAltro: [], condivise: [], assenzeBase: [], assenzeAltro: [], coda: [], token: null, tokenExp: 0, pila: [], tk: 0,
   cal: { giorno: null, sett: null, utente: null, sab: {} }, tmp: {}, risultati: {}, filtroBozze: '', statoTutti: null, archivio: null };
@@ -356,7 +356,7 @@ function applicaCoda(base, coda) {
   coda.filter(i => i.stato !== 'errore').sort((a, b) => a.creatoIl - b.creatoIl).forEach(it => {
     const p = it.payload || {};
     if (it.tipo === 'calAggiungi') {
-      if ((p.perConto && p.perConto !== io) || per(it.id)) return;
+      if ((p.tutti || (p.destinatari && p.destinatari.length) ? !(p.tutti || p.destinatari.includes(io)) : (p.perConto && p.perConto !== io)) || per(it.id)) return;
       const l = lavInfo(p.lavoro);
       out.push({ id: it.id, data: p.data, utente: io, lavoro: p.lavoro, cliente: l.cliente, nome: l.nome, stato: 'PROGRAMMATO', inizio: '', fine: '', ore: 0,
         origine: 'CALENDARIO', chiusura: '', scadenzaTs: 0, scadenza: '', tipo: 'CANTIERE', veicolo: '', materiali: '', costoMat: '', noleggio: false, costoNol: '', note: '', mancanti: [], tratti: [], orari: [], locale: true, visibileA: visTesto(p.visibileA) });
@@ -750,19 +750,30 @@ function apriAggiungi(g) {
   const op = [['', 'Scegli cliente / lavoro…']].concat(d.lavori.map(l => [l.etichetta, l.etichetta]));
   const lav = selezioneConFiltro(op, '');
   const dG = dmy(g);
-  const assegna = master ? selezione([['', 'Me stesso (' + S.utente.nome + ')']].concat((d.utenti || []).filter(n => n !== S.utente.nome).map(n => [n, n])), S.cal.utente && S.cal.utente !== '*' ? S.cal.utente : '') : null;
+  let modo = master ? (S.cal.utente === '*' ? 'alcuni' : 'alcuni') : '';
+  const presel = S.cal.utente === '*' ? null : (S.cal.utente || S.utente.nome);
+  const chk = (d.utenti || []).map(n => h('input', { type: 'checkbox', value: n, checked: n === presel }));
+  const elenco = h('div', { class: 'chk-elenco' }, (d.utenti || []).map((n, i) => h('label', { class: 'chk-riga' }, chk[i], n + (n === S.utente.nome ? ' (io)' : ''))));
+  const rTutti = h('input', { type: 'radio', name: 'dest', value: 'tutti' }), rAlc = h('input', { type: 'radio', name: 'dest', value: 'alcuni', checked: true });
+  const aggModo = () => { elenco.style.display = rAlc.checked ? '' : 'none'; };
+  rTutti.onchange = rAlc.onchange = aggModo;
+  const assegna = master ? h('div', {}, h('label', { class: 'chk-riga' }, rTutti, 'Tutti gli utenti'), h('label', { class: 'chk-riga' }, rAlc, 'Solo alcuni (spunta dall\'elenco)'), elenco) : null;
   const corpo = h('div', {},
     campo('Cliente | Lavoro *', lav.el),
     assegna ? campo('Affidato a', assegna) : null,
     h('button', { class: 'pieno', onclick: async () => {
       if (!lav.sel.value) { segna(lav.sel, true); avviso('Scegli il cliente / lavoro: il campo è obbligatorio', true); return; }
-      const perConto = assegna ? assegna.value : '';
+      const scelti = chk.filter(c => c.checked).map(c => c.value);
+      if (assegna && rAlc.checked && !scelti.length) { avviso('Spunta almeno un utente a cui affidare il lavoro', true); return; }
+      const dati = { data: dG, lavoro: lav.sel.value, visibileA: '' };
+      if (assegna) { if (rTutti.checked) dati.tutti = true; else dati.destinatari = scelti; }
+      const perConto = '';
       chiudiSheet();
-      const r = await eseguiOp('calAggiungi', { data: dG, lavoro: lav.sel.value, perConto: perConto, visibileA: '' });
+      const r = await eseguiOp('calAggiungi', dati);
       if (r.esito === 'errore') avviso(r.errore, true);
       else {
-        if (S.cal.utente) { try { await caricaAltro(); } catch (e) { /* ignora */ } }
-        avviso(r.esito === 'coda' ? 'Aggiunto sul telefono: verrà inviato appena c\'è connessione' : 'Aggiunto al calendario' + (perConto ? ' di ' + perConto : ''));
+        if (S.cal.utente) { try { await caricaAltro(); } catch (e) { /* ignora */ } } if (calMaster()) { try { await aggiornaStatoTutti(); } catch (e) { /* ignora */ } }
+        avviso(r.esito === 'coda' ? 'Aggiunto sul telefono: verrà inviato appena c\'è connessione' : 'Aggiunto al calendario' + (dati.tutti ? ' di tutti gli utenti' : dati.destinatari ? ' di ' + dati.destinatari.join(', ') : ''));
       }
       disegnaCalendario();
     } }, ico('plus'), 'Aggiungi al ' + dG),
@@ -784,7 +795,7 @@ function apriSposta(v) {
       const r = await eseguiOp('calSposta', { voce: v.id, data: nuovo });
       if (r.esito === 'errore') avviso(r.errore, true);
       else {
-        if (S.cal.utente) { try { await caricaAltro(); } catch (e) { /* ignora */ } }
+        if (S.cal.utente) { try { await caricaAltro(); } catch (e) { /* ignora */ } } if (calMaster()) { try { await aggiornaStatoTutti(); } catch (e) { /* ignora */ } }
         avviso(r.esito === 'coda' ? 'Spostamento salvato sul telefono: verrà inviato appena c\'è connessione' : 'Attività spostata al ' + nuovo);
       }
       rinfresca();
@@ -825,7 +836,7 @@ function apriMenuVoce(v) {
       if (!(await modale(scarto ? 'Scartare la registrazione?' : 'Eliminare dal calendario?', scarto ? [v.lavoro, 'Durata inferiore a 15 minuti: il rapportino non può essere completato. La registrazione verrà eliminata.'] : v.lavoro, [{ t: scarto ? 'Scarta' : 'Elimina', v: true, classe: 'peri' }, { t: 'Annulla', v: false, classe: 'sec' }]))) return;
       const r = await eseguiOp('calElimina', { voce: v.id });
       if (r.esito === 'errore') avviso(r.errore, true);
-      if (S.cal.utente) { try { await caricaAltro(); } catch (e) { /* ignora */ } }
+      if (S.cal.utente) { try { await caricaAltro(); } catch (e) { /* ignora */ } } if (calMaster()) { try { await aggiornaStatoTutti(); } catch (e) { /* ignora */ } }
       disegnaCalendario();
     } }, ico('trash'), scarto ? 'Scarta registrazione' : 'Elimina dal calendario'));
   }
@@ -926,7 +937,7 @@ function apriOrariMaster(v) {
       chiudiSheet();
       const r = await eseguiOp('calOrari', { voce: v.id, inizio: a.value, fine: b.value });
       if (r.esito === 'errore') avviso(r.errore, true); else avviso('Orari impostati: la voce è ora una bozza');
-      if (S.cal.utente) { try { await caricaAltro(); } catch (e) { /* ignora */ } }
+      if (S.cal.utente) { try { await caricaAltro(); } catch (e) { /* ignora */ } } if (calMaster()) { try { await aggiornaStatoTutti(); } catch (e) { /* ignora */ } }
       disegnaCalendario();
     } }, 'Salva orari'));
   sheet('Imposta orari', (v.cliente || v.lavoro) + ' · ' + v.data + ' · ' + v.utente, corpo);
