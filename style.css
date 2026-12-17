@@ -219,3 +219,4 @@ details.cli[open] summary { border-bottom: 1px solid #eef1f7; }
 .voce.altro { border-style: dashed; }
 .chip.programmato { background: #e2e8f0; color: #475569; }
 .sez-mie { display:block; margin:12px 0 6px; }
+.chk-elenco{max-height:220px;overflow:auto;margin-top:6px;border:1px solid var(--bordo,#d5d9e3);border-radius:10px;padding:4px 10px}.chk-riga{display:flex;align-items:center;gap:10px;padding:8px 0;font-size:1rem}.chk-riga input{width:20px;height:20px;flex:none}
