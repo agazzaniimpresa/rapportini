@@ -204,3 +204,17 @@ details.cli[open] summary { border-bottom: 1px solid #eef1f7; }
 .sg-riga.condivisa { opacity: .8; }
 .sg-nota { margin-top: 4px; font-size: .86rem; color: var(--testo); background: #f8fafc; border-radius: 8px; padding: 4px 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .sg-vuoto { margin-top: 6px; color: var(--muto); font-size: .88rem; }
+
+/* v6: clienti, permessi, calendario completo */
+.sez-cli { display: flex; align-items: center; gap: 8px; margin: 16px 0 6px; font-size: 1rem; }
+.sez-cli.secondo { margin-top: 24px; padding-top: 12px; border-top: 2px dashed #cbd5e1; color: var(--muto); }
+.nota-cli { margin: 6px 0; padding: 7px 10px; background: #fffbeb; border-radius: 9px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cartelle { flex-wrap: wrap; gap: 8px; }
+.riga2.civ { grid-template-columns: 1fr 1fr; }
+.riga2.tel { grid-template-columns: 1.2fr 1fr; align-items: end; }
+.sg-assenza.perm { background: #eff6ff; color: #1d4ed8; }
+.sett-giorno.sabato { border-left-style: dashed; }
+.sg-nota.cli { background: #fffbeb; }
+.voce .affidato, .sg-riga .affidato { display: block; margin-top: 3px; font-size: .82rem; font-weight: 600; color: var(--blu-scuro, #1e40af); }
+.voce.altro { border-style: dashed; }
+.chip.programmato { background: #e2e8f0; color: #475569; }
