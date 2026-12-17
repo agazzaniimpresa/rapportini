@@ -8,7 +8,7 @@ const DEF = {
 const CFG = Object.assign({}, window.APP_CONFIG || {});
 CFG.FOTO = Object.assign({}, DEF.FOTO, CFG.FOTO || {});
 CFG.DOC = Object.assign({}, DEF.DOC, CFG.DOC || {});
-CFG.VERSIONE = '6.0.1';                        // la versione è quella dell'app, non quella scritta in config.js
+CFG.VERSIONE = '6.0.2';                        // la versione è quella dell'app, non quella scritta in config.js
 const serverVecchio = () => { const v = String((S.dati && S.dati.versioneApi) || '0').split('.').map(Number); return v[0] < 6; };
 const S = { utente: null, dati: null, anag: [], vociBase: [], vociAltro: [], condivise: [], assenzeBase: [], assenzeAltro: [], coda: [], token: null, tokenExp: 0, pila: [], tk: 0,
   cal: { giorno: null, sett: null, utente: null, sab: {} }, tmp: {}, risultati: {}, filtroBozze: '', statoTutti: null, archivio: null };
@@ -623,7 +623,7 @@ function disegnaCalendario() {
   const mio = !S.cal.utente;
   const tutte = vociVisibili().filter(delCalendario);
   const delGiorno = tutte.filter(v => v.data === dG).sort(ordina);
-  const aperte = eOggi ? tutte.filter(v => v.stato === 'IN_CORSO' && v.data !== dG) : [];
+  const aperte = eOggi ? tutte.filter(v => v.stato === 'IN_CORSO' && v.data !== dG && (S.cal.utente !== '*' || v.utente === S.utente.nome)) : [];
   const oreTot = r2(delGiorno.filter(v => v.utente === (S.cal.utente && S.cal.utente !== '*' ? S.cal.utente : S.utente.nome) && (v.stato === 'BOZZA' || v.stato === 'INVIATO' || v.stato === 'IN_PAUSA')).reduce((t, v) => t + (v.ore || 0), 0));
   const selUtente = selettoreUtente(disegnaCalendario);
   const puoAggiungere = mio ? chiaveG(g) >= chiaveG(oggi) || master : master;
@@ -638,8 +638,11 @@ function disegnaCalendario() {
     ass.map(a => h('div', { class: 'banner assenza' }, testoAssenza(a) + (S.cal.utente ? ' · ' + a.utente : ''))),
     aperte.length ? h('div', { class: 'banner' }, 'Lavoro ancora in corso da un altro giorno: toccalo per registrare la fine.') : null,
     aperte.map(cartaVoce),
-    delGiorno.length ? delGiorno.map(cartaVoce) : (aperte.length || ass.length ? null : vuoto('calendario', 'Nessun lavoro in programma per questo giorno.')),
-    master && S.cal.utente !== null && (S.cal.utente === '' || S.cal.utente === '*') ? sezioneStato(dG) : null,
+    master && S.cal.utente === '*' ? sezioneStato(dG) : null,
+    master && S.cal.utente === '*' ? (delGiorno.some(v => v.utente === S.utente.nome) ? h('b', { class: 'sez-mie' }, 'I tuoi lavori') : null) : null,
+    (master && S.cal.utente === '*' ? delGiorno.filter(v => v.utente === S.utente.nome) : delGiorno).map(cartaVoce),
+    delGiorno.length || aperte.length || ass.length || (master && S.cal.utente === '*') ? null : vuoto('calendario', 'Nessun lavoro in programma per questo giorno.'),
+    master && S.cal.utente === '' ? sezioneStato(dG) : null,
     oreTot > 0 ? h('div', { class: 'totale-giorno' }, h('span', {}, 'Ore registrate nel giorno'), h('span', {}, oreIT(oreTot) + ' h')) : null,
     puoAggiungere ? h('button', { class: 'pieno', onclick: () => apriAggiungi(g) }, ico('plus'), 'Aggiungi cliente / lavoro') : null,
     h('p', { class: 'aiuto centro', style: 'margin-top:14px' }, 'Il calendario è solo dell\'app: non usa né modifica Google Calendar. I tasti di inizio, pausa e fine lavoro si attivano solo nella giornata in corso.')
@@ -669,7 +672,7 @@ function disegnaSettimana() {
       h('div', { class: 'sg-testa' }, h('b', {}, GIORNI_IT[g.getDay()][0].toUpperCase() + GIORNI_IT[g.getDay()].slice(1) + ' ' + dG.slice(0, 5)),
         eOggi ? h('span', { class: 'oggi-chip' }, 'oggi') : null, g.getDay() === 6 ? h('span', { class: 'chip' }, 'straordinario') : null, ore > 0 ? h('small', {}, oreIT(ore) + ' h') : null),
       ass.map(a => h('div', { class: 'sg-assenza ' + (a.tipo === 'MALATTIA' ? 'mal' : a.tipo === 'PERMESSO' ? 'perm' : 'fer') }, testoAssenza(a) + (S.cal.utente ? ' · ' + a.utente : ''))),
-      voci.map(v => h('div', { class: 'sg-riga s-' + v.stato.toLowerCase() },
+      (S.cal.utente === '*' ? raggruppaPerLavoro(voci) : voci).map(v => v.gruppo ? rigaGruppoSett(v) : h('div', { class: 'sg-riga s-' + v.stato.toLowerCase() },
         h('div', { class: 'sg-l' }, h('span', {}, h('b', {}, v.cliente || v.lavoro), sottoVoce(v) ? ' · ' + sottoVoce(v) : ''), chipVoce(v)),
         v.utente !== S.utente.nome ? h('small', { class: 'affidato' }, 'Affidato a ' + v.utente + (v.stato !== 'PROGRAMMATO' ? ' · ' + descTempo(v) : '')) : h('small', {}, descTempo(v)),
         v.note ? h('div', { class: 'sg-nota' }, '📝 ' + v.note) : null,
@@ -690,6 +693,20 @@ function disegnaSettimana() {
     h('p', { class: 'aiuto centro', style: 'margin-top:14px' }, 'Tocca un giorno per aprirlo: lì registri inizio, pausa e fine lavoro e aggiungi clienti o lavori.')
   ], { indietro: true });
 }
+/** Master, vista "Tutti": un solo appuntamento per lavoro con sotto gli utenti a cui è affidato e il relativo stato */
+function raggruppaPerLavoro(voci) {
+  const m = {}, ord = [];
+  voci.forEach(v => { if (!m[v.lavoro]) { m[v.lavoro] = { gruppo: true, lavoro: v.lavoro, cliente: v.cliente, voci: [] }; ord.push(m[v.lavoro]); } m[v.lavoro].voci.push(v); });
+  return ord;
+}
+function rigaGruppoSett(g) {
+  const v0 = g.voci[0];
+  return h('div', { class: 'sg-riga' },
+    h('div', { class: 'sg-l' }, h('span', {}, h('b', {}, g.cliente || g.lavoro), sottoVoce(v0) ? ' · ' + sottoVoce(v0) : '')),
+    g.voci.map(v => h('div', { class: 'sl-riga' }, h('span', { class: 'sl-u' }, v.utente), chipVoce(v), v.stato !== 'PROGRAMMATO' ? h('small', {}, descTempo(v)) : null)),
+    g.voci.filter(v => v.note).map(v => h('div', { class: 'sg-nota' }, '📝 ' + (g.voci.length > 1 ? v.utente + ': ' : '') + v.note)),
+    v0.noteCliente ? h('div', { class: 'sg-nota cli' }, 'ℹ️ ' + v0.noteCliente) : null);
+}
 /** Testo di stato di una voce (senza il limite di fine), usato nelle schede e nello stato lavori del master */
 function descTempo(v) {
   const prima = (v.tratti || []).length ? v.tratti.map(fmtOr).join(' + ') + ' · ' : '';
@@ -708,11 +725,11 @@ function sezioneStato(dG) {
   const conta = st => tutti.filter(v => v.stato === st).length;
   return h('details', { class: 'stato-lav', open: true },
     h('summary', {}, 'Stato lavori del giorno · tutti gli utenti', h('small', {}, S.statoTutti === null ? 'serve la connessione' :
-      conta('IN_CORSO') + ' in corso · ' + conta('IN_PAUSA') + ' in pausa · ' + (conta('BOZZA') + conta('INVIATO')) + ' conclusi · ' + conta('PROGRAMMATO') + ' da avviare')),
+      conta('IN_CORSO') + ' in corso · ' + conta('IN_PAUSA') + ' in pausa · ' + (conta('BOZZA') + conta('INVIATO')) + ' conclusi · ' + conta('PROGRAMMATO') + ' programmati')),
     S.statoTutti === null ? h('p', { class: 'aiuto' }, 'Collegati a Internet per vedere chi ha registrato inizio, pausa o fine.') : null,
     nomi.map(et => { const g = gruppi[et].slice().sort(ordina); return h('div', { class: 'sl-gruppo' },
       h('b', {}, g[0].cliente || et), g[0].nome ? h('small', {}, ' · ' + g[0].nome) : null,
-      g.map(v => h('div', { class: 'sl-riga' }, h('span', { class: 'sl-u' }, v.utente), chip(v.stato), h('small', {}, descTempo(v))))); }),
+      g.map(v => h('div', { class: 'sl-riga' }, h('span', { class: 'sl-u' }, v.utente), chipVoce(v), v.stato !== 'PROGRAMMATO' ? h('small', {}, descTempo(v)) : null))); }),
     S.statoTutti !== null && !nomi.length ? h('p', { class: 'aiuto' }, 'Nessuna attività registrata per questo giorno.') : null,
     h('button', { class: 'sec mini-b', onclick: async () => { await aggiornaStatoTutti(); disegnaCalendario(); } }, 'Aggiorna'));
 }
