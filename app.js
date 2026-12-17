@@ -8,10 +8,10 @@ const DEF = {
 const CFG = Object.assign({}, window.APP_CONFIG || {});
 CFG.FOTO = Object.assign({}, DEF.FOTO, CFG.FOTO || {});
 CFG.DOC = Object.assign({}, DEF.DOC, CFG.DOC || {});
-CFG.VERSIONE = '5.5.0';                        // la versione è quella dell'app, non quella scritta in config.js
-const serverVecchio = () => { const v = String((S.dati && S.dati.versioneApi) || '0').split('.').map(Number); return v[0] < 5 || (v[0] === 5 && (v[1] || 0) < 5); };
+CFG.VERSIONE = '6.0.1';                        // la versione è quella dell'app, non quella scritta in config.js
+const serverVecchio = () => { const v = String((S.dati && S.dati.versioneApi) || '0').split('.').map(Number); return v[0] < 6; };
 const S = { utente: null, dati: null, anag: [], vociBase: [], vociAltro: [], condivise: [], assenzeBase: [], assenzeAltro: [], coda: [], token: null, tokenExp: 0, pila: [], tk: 0,
-  cal: { giorno: null, sett: null, utente: '' }, tmp: {}, risultati: {}, filtroBozze: '', statoTutti: null, archivio: null };
+  cal: { giorno: null, sett: null, utente: null, sab: {} }, tmp: {}, risultati: {}, filtroBozze: '', statoTutti: null, archivio: null };
 
 // ============================================================ UTILITÀ
 function h(tag, attrs, ...figli) {
@@ -362,6 +362,8 @@ function applicaCoda(base, coda) {
         origine: 'CALENDARIO', chiusura: '', scadenzaTs: 0, scadenza: '', tipo: 'CANTIERE', veicolo: '', materiali: '', costoMat: '', noleggio: false, costoNol: '', note: '', mancanti: [], tratti: [], orari: [], locale: true, visibileA: visTesto(p.visibileA) });
     } else if (it.tipo === 'calVisibilita') {
       const v = per(p.voce); if (v) v.visibileA = visTesto(p.visibileA);
+    } else if (it.tipo === 'calSposta') {
+      const v = per(p.voce); if (v && v.stato === 'PROGRAMMATO') v.data = p.data;
     } else if (it.tipo === 'calElimina') {
       const i = out.findIndex(v => v.id === p.voce); if (i >= 0) out.splice(i, 1);
     } else if (it.tipo === 'calInizio') {
@@ -409,6 +411,7 @@ function applicaCoda(base, coda) {
       if (v) v.stato = 'INVIATO';
     }
   });
+  out.forEach(v => { if (v.localita === undefined) { const c = S.anag.find(x => x.nome === v.cliente) || {}; v.localita = c.localita || ''; v.noteCliente = c.note || ''; } });
   out.forEach(v => { ricalcolaOrari(v); if (v.stato === 'BOZZA') { v.mancanti = mancantiBozza(v); v.breve = durataBreve(v); } });
   return out;
 }
@@ -416,22 +419,36 @@ function applicaCoda(base, coda) {
 const visTesto = x => (x === '*' ? '*' : [].concat(x || []).filter(Boolean).join(';'));
 const descVis = x => { const t = visTesto(x); return t === '' ? 'solo tu' : t === '*' ? 'tutti gli utenti' : t.split(';').join(', '); };
 const vociOwn = () => applicaCoda(S.vociBase, S.coda);
-const vociVisibili = () => (S.cal.utente ? S.vociAltro : vociOwn());
+const calMaster = () => !!S.utente && S.utente.ruolo === 'MASTER';
+const iniziaCal = () => { if (S.cal.utente === null) S.cal.utente = calMaster() ? '*' : ''; };
+/** '' = il mio calendario; '*' = (solo master) tutti gli utenti; altrimenti il nome di un collega */
+const vociVisibili = () => (S.cal.utente === '*' ? vociOwn().concat(S.vociAltro.filter(v => v.utente !== S.utente.nome)) : (S.cal.utente ? S.vociAltro : vociOwn()));
+const delCalendario = v => S.cal.utente === '*' || v.utente === (S.cal.utente || S.utente.nome);
 /** Ferie e malattia visibili: quelle del server + le richieste ancora in coda sul telefono (solo proprie) */
 function assenzeVisibili() {
-  if (S.cal.utente) return S.assenzeAltro.filter(a => a.utente === S.cal.utente);
   const io = S.utente ? S.utente.nome : '';
   const locali = S.coda.filter(i => i.tipo === 'ferie' && i.stato !== 'errore' && !(i.payload.perConto && i.payload.perConto !== io))
-    .map(i => ({ utente: io, dal: i.payload.dal, al: i.payload.al, tipo: i.payload.tipo === 'MALATTIA' ? 'MALATTIA' : 'FERIE', certificato: i.payload.certificato || '', locale: true }));
-  return S.assenzeBase.filter(a => a.utente === io).concat(locali);
+    .map(i => ({ utente: io, dal: i.payload.dal, al: i.payload.al, tipo: ['MALATTIA', 'PERMESSO'].indexOf(i.payload.tipo) >= 0 ? i.payload.tipo : 'FERIE', certificato: i.payload.certificato || '', ora: i.payload.ora || '', locale: true }));
+  const mie = S.assenzeBase.filter(a => a.utente === io).concat(locali);
+  if (S.cal.utente === '*') return S.assenzeAltro.filter(a => a.utente !== io).concat(mie);
+  if (S.cal.utente) return S.assenzeAltro.filter(a => a.utente === S.cal.utente);
+  return mie;
 }
-/** assenza che copre il giorno dG ('gg-mm-aaaa'); se ci sono ferie e malattia prevale la malattia */
-function assenzaDel(dG) {
+/** tutte le assenze (ferie, malattia, permessi) che toccano il giorno dG ('gg-mm-aaaa') */
+function assenzeDel(dG) {
   const d = parseDMY(dG);
-  const t = assenzeVisibili().filter(a => { const x = parseDMY(a.dal), y = parseDMY(a.al); return x && y && d >= x && d <= y; });
-  return t.find(a => a.tipo === 'MALATTIA') || t[0] || null;
+  return assenzeVisibili().filter(a => { const x = parseDMY(a.dal), y = parseDMY(a.al); return x && y && d >= x && d <= y; })
+    .sort((a, b) => (a.tipo === 'PERMESSO') - (b.tipo === 'PERMESSO'));
 }
-const testoAssenza = a => (a.tipo === 'MALATTIA' ? '🩺 Malattia' + (a.certificato ? ' · certificato n. ' + a.certificato : '') : '🌴 Ferie');
+const assenzaDel = dG => assenzeDel(dG)[0] || null;
+const testoAssenza = a => (a.tipo === 'MALATTIA' ? '🩺 Malattia' + (a.certificato ? ' · certificato n. ' + a.certificato : '') : a.tipo === 'PERMESSO' ? '⏰ Permesso dalle ' + a.ora : '🌴 Ferie');
+/** Ora (HH:MM) da cui il mio permesso di oggi è in vigore, se già scattata: da quel momento non si registra più lavoro */
+function permessoScaduto() {
+  const io = S.utente ? S.utente.nome : '', oggi = dmy(new Date()), ora = hhmm(Date.now());
+  const a = S.assenzeBase.concat(assenzeLocaliMie()).find(x => x.utente === io && x.tipo === 'PERMESSO' && x.dal === oggi && x.ora && x.ora <= ora);
+  return a ? a.ora : '';
+}
+const assenzeLocaliMie = () => S.coda.filter(i => i.tipo === 'ferie' && i.stato !== 'errore' && i.payload.tipo === 'PERMESSO').map(i => ({ utente: S.utente.nome, dal: i.payload.dal, al: i.payload.al, tipo: 'PERMESSO', ora: i.payload.ora }));
 function trovaVoce(id) { return vociOwn().find(v => v.id === id) || S.vociAltro.find(v => v.id === id) || S.condivise.find(v => v.id === id) || null; }
 const ordina = (a, b) => (parseDMY(a.data) - parseDMY(b.data)) || ((a.inizio || '99:99') < (b.inizio || '99:99') ? -1 : 1);
 
@@ -541,7 +558,7 @@ function vistaHome() {
       h('div', { class: 'sint' }, h('span', {}, voci.length + (voci.length === 1 ? ' lavoro oggi' : ' lavori oggi')),
         inCorso ? h('span', {}, '● in corso: ' + (inCorso.cliente || inCorso.lavoro)) : null,
         nBozze ? h('span', {}, nBozze + (nBozze === 1 ? ' bozza da completare' : ' bozze da completare')) : null)),
-    vecchioServer ? h('div', { class: 'banner errore' }, 'Il server (Apps Script) non è aggiornato alla versione 5.5: ripubblica il codice come da istruzioni.') : null,
+    vecchioServer ? h('div', { class: 'banner errore' }, 'Il server (Apps Script) non è aggiornato alla versione 6.0: ripubblica il codice come da istruzioni.') : null,
     scaduta && navigator.onLine ? h('div', { class: 'banner' }, 'Sessione scaduta: accedi di nuovo per inviare i dati.', bottoneAccesso) : null,
     h('div', { class: 'griglia' },
       tile('calendario', 'Calendario lavori', () => { S.cal.sett = lunediDi(new Date()); vai(vistaSettimana); }),
@@ -549,7 +566,7 @@ function vistaHome() {
       tile('foto', 'Foto', () => vai(vistaFoto)),
       tile('doc', 'DDT · Ricevute · Fatture', () => vai(vistaDocumenti)),
       tile('clienti', 'Clienti / Lavori', () => vai(vistaClienti)),
-      tile('ferie', 'Ferie e malattia', () => vai(vistaFerie))),
+      tile('ferie', 'Ferie · Malattia · Permessi', () => vai(vistaFerie))),
     listaBtn('storico', 'I miei ultimi rapportini', 'Inviati negli ultimi 35 giorni', () => vai(vistaStorico)),
     listaBtn('coda', 'Da inviare / sincronizza', S.coda.length ? S.coda.length + ' elementi in attesa' : 'Tutto inviato', () => vai(vistaCoda)),
     listaBtn('esci', 'Esci', '', esci),
@@ -566,99 +583,110 @@ const listaBtn = (icona, testo, sotto, fn) => h('button', { class: 'lista-btn', 
 
 // ============================================================ CALENDARIO LAVORI
 function vistaCalendario() {
+  iniziaCal();
   if (!S.cal.giorno) S.cal.giorno = inizioGiorno(new Date());
   disegnaCalendario();
-  if (navigator.onLine && !S.cal.utente) {
-    const prima = JSON.stringify(S.vociBase), primaT = JSON.stringify(S.statoTutti);
-    const ancora = () => S.pila.length && S.pila[S.pila.length - 1][0] === vistaCalendario;
-    aggiornaVoci().then(() => { if (JSON.stringify(S.vociBase) !== prima && ancora()) disegnaCalendario(); }).catch(() => { });
-    aggiornaStatoTutti().then(() => { if (JSON.stringify(S.statoTutti) !== primaT && ancora()) disegnaCalendario(); });
-  }
+  aggiornaCalendarioInBackground(vistaCalendario, disegnaCalendario);
 }
-/** Solo master: scelta del calendario di un collega (stesso per vista giornaliera e settimanale) */
+/** Ricarica dal server i dati del calendario in uso e ridisegna solo se qualcosa è cambiato */
+function aggiornaCalendarioInBackground(vista, ridisegna) {
+  if (!navigator.onLine) return;
+  const firma = () => JSON.stringify([S.vociBase, S.assenzeBase, S.vociAltro, S.assenzeAltro, S.statoTutti]);
+  const prima = firma();
+  const ancora = () => S.pila.length && S.pila[S.pila.length - 1][0] === vista;
+  const fatto = () => { if (firma() !== prima && ancora()) ridisegna(); };
+  aggiornaVoci().then(fatto).catch(() => { });
+  if (S.cal.utente === '*' || (S.cal.utente && S.cal.utente !== '')) caricaAltro().then(fatto).catch(() => { });
+  if (calMaster() && S.cal.utente !== null) aggiornaStatoTutti().then(fatto);
+}
+/** Solo master: tutti gli utenti, il proprio calendario o quello di un collega (stesso per vista giornaliera e settimanale) */
 function selettoreUtente(ridisegna) {
-  if (!S.utente || S.utente.ruolo !== 'MASTER') return null;
+  if (!calMaster()) return null;
   const sel = h('select', { onchange: async e => {
+    const prec = S.cal.utente;
     S.cal.utente = e.target.value;
-    if (S.cal.utente) { try { await caricaAltro(); } catch (x) { avviso('Serve la connessione per vedere il calendario di un collega', true); S.cal.utente = ''; } }
+    if (S.cal.utente) { try { await caricaAltro(); } catch (x) { avviso('Serve la connessione per vedere il calendario degli altri utenti', true); S.cal.utente = prec; } }
     ridisegna();
-  } }, h('option', { value: '' }, 'Il mio calendario'), (S.dati.utenti || []).filter(n => n !== S.utente.nome).map(n => h('option', { value: n }, 'Calendario di ' + n)));
+  } }, h('option', { value: '*' }, 'Tutti gli utenti (con assegnatario)'), h('option', { value: '' }, 'Il mio calendario'),
+    (S.dati.utenti || []).filter(n => n !== S.utente.nome).map(n => h('option', { value: n }, 'Calendario di ' + n)));
   sel.value = S.cal.utente;
   return sel;
 }
 const lunediDi = d => { const x = inizioGiorno(d); return piuGiorni(x, -((x.getDay() + 6) % 7)); };
+/** Riga "cliente · lavoro · località" e nota del cliente, comuni a vista giorno e settimana */
+const sottoVoce = v => [v.nome ? v.nome + (v.origine === 'SOPRALLUOGO' ? ' (sopralluogo)' : '') : '', v.localita || ''].filter(Boolean).join(' · ');
+const chipVoce = v => (v.utente !== S.utente.nome && v.stato === 'PROGRAMMATO' ? h('span', { class: 'chip programmato' }, 'Programmato') : chip(v.stato));
 function disegnaCalendario() {
+  iniziaCal();
   const g = S.cal.giorno, oggi = inizioGiorno(new Date()), dG = dmy(g), eOggi = chiaveG(g) === chiaveG(oggi);
-  const master = S.utente.ruolo === 'MASTER';
+  const master = calMaster();
   const mio = !S.cal.utente;
-  const tutte = vociVisibili().filter(v => v.utente === (S.cal.utente || S.utente.nome));
+  const tutte = vociVisibili().filter(delCalendario);
   const delGiorno = tutte.filter(v => v.data === dG).sort(ordina);
   const aperte = eOggi ? tutte.filter(v => v.stato === 'IN_CORSO' && v.data !== dG) : [];
-  const miaAttiva = x => vociOwn().some(m => m.lavoro === x.lavoro && m.data === x.data && (m.stato === 'PROGRAMMATO' || m.stato === 'IN_CORSO' || m.stato === 'IN_PAUSA'));
-  const condDelGiorno = mio ? S.condivise.filter(v => v.data === dG && !miaAttiva(v)).sort(ordina) : [];
-  const oreTot = r2(delGiorno.filter(v => v.stato === 'BOZZA' || v.stato === 'INVIATO' || v.stato === 'IN_PAUSA').reduce((t, v) => t + (v.ore || 0), 0));
+  const oreTot = r2(delGiorno.filter(v => v.utente === (S.cal.utente && S.cal.utente !== '*' ? S.cal.utente : S.utente.nome) && (v.stato === 'BOZZA' || v.stato === 'INVIATO' || v.stato === 'IN_PAUSA')).reduce((t, v) => t + (v.ore || 0), 0));
   const selUtente = selettoreUtente(disegnaCalendario);
   const puoAggiungere = mio ? chiaveG(g) >= chiaveG(oggi) || master : master;
+  const ass = assenzeDel(dG);
   mostra('Calendario lavori', [
     selUtente,
     h('div', { class: 'giorno-nav' },
       h('button', { 'aria-label': 'Giorno precedente', onclick: () => { S.cal.giorno = piuGiorni(g, -1); disegnaCalendario(); } }, '‹'),
-      h('div', { class: 'gd' }, h('b', {}, GIORNI_IT[g.getDay()][0].toUpperCase() + GIORNI_IT[g.getDay()].slice(1) + (eOggi ? '' : ''), eOggi ? h('span', { class: 'oggi-chip' }, 'oggi') : null), h('small', {}, dG)),
+      h('div', { class: 'gd' }, h('b', {}, GIORNI_IT[g.getDay()][0].toUpperCase() + GIORNI_IT[g.getDay()].slice(1), eOggi ? h('span', { class: 'oggi-chip' }, 'oggi') : null), h('small', {}, dG)),
       h('button', { 'aria-label': 'Giorno successivo', onclick: () => { S.cal.giorno = piuGiorni(g, 1); disegnaCalendario(); } }, '›')),
     eOggi ? null : h('button', { class: 'sec', style: 'margin-top:6px', onclick: () => { S.cal.giorno = oggi; disegnaCalendario(); } }, 'Torna a oggi'),
-    assenzaDel(dG) ? h('div', { class: 'banner assenza' }, testoAssenza(assenzaDel(dG)) + (S.cal.utente ? ' · ' + S.cal.utente : '')) : null,
+    ass.map(a => h('div', { class: 'banner assenza' }, testoAssenza(a) + (S.cal.utente ? ' · ' + a.utente : ''))),
     aperte.length ? h('div', { class: 'banner' }, 'Lavoro ancora in corso da un altro giorno: toccalo per registrare la fine.') : null,
     aperte.map(cartaVoce),
-    delGiorno.length ? delGiorno.map(cartaVoce) : (aperte.length || condDelGiorno.length || assenzaDel(dG) ? null : vuoto('calendario', 'Nessun lavoro in programma per questo giorno.')),
-    condDelGiorno.length ? [h('h3', { class: 'sez-cond' }, master ? 'Programma degli altri utenti' : 'Programma condiviso da altri utenti'), condDelGiorno.map(cartaCondivisa)] : null,
-    master && mio ? sezioneStato(dG) : null,
+    delGiorno.length ? delGiorno.map(cartaVoce) : (aperte.length || ass.length ? null : vuoto('calendario', 'Nessun lavoro in programma per questo giorno.')),
+    master && S.cal.utente !== null && (S.cal.utente === '' || S.cal.utente === '*') ? sezioneStato(dG) : null,
     oreTot > 0 ? h('div', { class: 'totale-giorno' }, h('span', {}, 'Ore registrate nel giorno'), h('span', {}, oreIT(oreTot) + ' h')) : null,
     puoAggiungere ? h('button', { class: 'pieno', onclick: () => apriAggiungi(g) }, ico('plus'), 'Aggiungi cliente / lavoro') : null,
     h('p', { class: 'aiuto centro', style: 'margin-top:14px' }, 'Il calendario è solo dell\'app: non usa né modifica Google Calendar. I tasti di inizio, pausa e fine lavoro si attivano solo nella giornata in corso.')
   ], { indietro: true });
 }
-// ---- vista settimanale (lunedì-venerdì)
+// ---- vista settimanale (lunedì-venerdì, sabato solo al bisogno)
 function vistaSettimana() {
+  iniziaCal();
   if (!S.cal.sett) S.cal.sett = lunediDi(new Date());
   disegnaSettimana();
-  if (navigator.onLine && !S.cal.utente) {
-    const prima = JSON.stringify(S.vociBase) + JSON.stringify(S.assenzeBase);
-    const ancora = () => S.pila.length && S.pila[S.pila.length - 1][0] === vistaSettimana;
-    aggiornaVoci().then(() => { if (JSON.stringify(S.vociBase) + JSON.stringify(S.assenzeBase) !== prima && ancora()) disegnaSettimana(); }).catch(() => { });
-  }
+  aggiornaCalendarioInBackground(vistaSettimana, disegnaSettimana);
 }
 function disegnaSettimana() {
-  const oggi = inizioGiorno(new Date()), lun = S.cal.sett, ven = piuGiorni(lun, 4);
-  const mio = !S.cal.utente, chi = S.cal.utente || S.utente.nome;
-  const tutte = vociVisibili().filter(v => v.utente === chi);
-  const corrente = chiaveG(lun) === chiaveG(lunediDi(oggi));
-  const miaAttiva = x => vociOwn().some(m => m.lavoro === x.lavoro && m.data === x.data && (m.stato === 'PROGRAMMATO' || m.stato === 'IN_CORSO' || m.stato === 'IN_PAUSA'));
+  iniziaCal();
+  const oggi = inizioGiorno(new Date()), lun = S.cal.sett, kLun = chiaveG(lun);
+  const tutte = vociVisibili().filter(delCalendario);
+  const corrente = kLun === chiaveG(lunediDi(oggi));
+  const sab = piuGiorni(lun, 5), dSab = dmy(sab);
+  const conSabato = !!S.cal.sab[kLun] || tutte.some(v => v.data === dSab) || chiaveG(oggi) === chiaveG(sab);
+  const ultimo = piuGiorni(lun, conSabato ? 5 : 4);
   const cartaGiorno = g => {
     const dG = dmy(g), eOggi = chiaveG(g) === chiaveG(oggi);
     const voci = tutte.filter(v => v.data === dG).sort(ordina);
-    const cond = mio ? S.condivise.filter(v => v.data === dG && !miaAttiva(v)).sort(ordina) : [];
-    const as = assenzaDel(dG);
-    const ore = r2(voci.filter(v => v.stato === 'BOZZA' || v.stato === 'INVIATO' || v.stato === 'IN_PAUSA').reduce((t, v) => t + (v.ore || 0), 0));
-    return h('button', { class: 'sett-giorno' + (eOggi ? ' oggi' : ''), onclick: () => { S.cal.giorno = g; vai(vistaCalendario); } },
+    const ass = assenzeDel(dG);
+    const ore = r2(voci.filter(v => v.utente === S.utente.nome && (v.stato === 'BOZZA' || v.stato === 'INVIATO' || v.stato === 'IN_PAUSA')).reduce((t, v) => t + (v.ore || 0), 0));
+    return h('button', { class: 'sett-giorno' + (eOggi ? ' oggi' : '') + (g.getDay() === 6 ? ' sabato' : ''), onclick: () => { S.cal.giorno = g; vai(vistaCalendario); } },
       h('div', { class: 'sg-testa' }, h('b', {}, GIORNI_IT[g.getDay()][0].toUpperCase() + GIORNI_IT[g.getDay()].slice(1) + ' ' + dG.slice(0, 5)),
-        eOggi ? h('span', { class: 'oggi-chip' }, 'oggi') : null, ore > 0 ? h('small', {}, oreIT(ore) + ' h') : null),
-      as ? h('div', { class: 'sg-assenza ' + (as.tipo === 'MALATTIA' ? 'mal' : 'fer') }, testoAssenza(as)) : null,
+        eOggi ? h('span', { class: 'oggi-chip' }, 'oggi') : null, g.getDay() === 6 ? h('span', { class: 'chip' }, 'straordinario') : null, ore > 0 ? h('small', {}, oreIT(ore) + ' h') : null),
+      ass.map(a => h('div', { class: 'sg-assenza ' + (a.tipo === 'MALATTIA' ? 'mal' : a.tipo === 'PERMESSO' ? 'perm' : 'fer') }, testoAssenza(a) + (S.cal.utente ? ' · ' + a.utente : ''))),
       voci.map(v => h('div', { class: 'sg-riga s-' + v.stato.toLowerCase() },
-        h('div', { class: 'sg-l' }, h('span', {}, h('b', {}, v.cliente || v.lavoro), v.nome ? ' · ' + v.nome : ''), chip(v.stato)),
-        h('small', {}, descTempo(v)),
-        v.note ? h('div', { class: 'sg-nota' }, '📝 ' + v.note) : null)),
-      cond.map(v => h('div', { class: 'sg-riga condivisa' }, h('div', { class: 'sg-l' }, h('span', {}, h('b', {}, v.cliente || v.lavoro), v.nome ? ' · ' + v.nome : ''), chip(v.stato)),
-        h('small', {}, 'di ' + v.utente + (v.stato === 'PROGRAMMATO' ? ' · da avviare' : '')))),
-      !voci.length && !cond.length && !as ? h('div', { class: 'sg-vuoto' }, 'Nessun lavoro in programma') : null);
+        h('div', { class: 'sg-l' }, h('span', {}, h('b', {}, v.cliente || v.lavoro), sottoVoce(v) ? ' · ' + sottoVoce(v) : ''), chipVoce(v)),
+        v.utente !== S.utente.nome ? h('small', { class: 'affidato' }, 'Affidato a ' + v.utente + (v.stato !== 'PROGRAMMATO' ? ' · ' + descTempo(v) : '')) : h('small', {}, descTempo(v)),
+        v.note ? h('div', { class: 'sg-nota' }, '📝 ' + v.note) : null,
+        v.noteCliente ? h('div', { class: 'sg-nota cli' }, 'ℹ️ ' + v.noteCliente) : null)),
+      !voci.length && !ass.length ? h('div', { class: 'sg-vuoto' }, 'Nessun lavoro in programma') : null);
   };
+  const giorni = [0, 1, 2, 3, 4].concat(conSabato ? [5] : []).map(i => cartaGiorno(piuGiorni(lun, i)));
   mostra('Calendario lavori', [
     selettoreUtente(disegnaSettimana),
     h('div', { class: 'giorno-nav' },
       h('button', { 'aria-label': 'Settimana precedente', onclick: () => { S.cal.sett = piuGiorni(lun, -7); disegnaSettimana(); } }, '‹'),
-      h('div', { class: 'gd' }, h('b', {}, 'Settimana ' + dmy(lun).slice(0, 5) + ' – ' + dmy(ven).slice(0, 5)), h('small', {}, dmy(ven).slice(6) + (corrente ? ' · settimana in corso' : ''))),
+      h('div', { class: 'gd' }, h('b', {}, 'Settimana ' + dmy(lun).slice(0, 5) + ' – ' + dmy(ultimo).slice(0, 5)), h('small', {}, dmy(ultimo).slice(6) + (corrente ? ' · settimana in corso' : ''))),
       h('button', { 'aria-label': 'Settimana successiva', onclick: () => { S.cal.sett = piuGiorni(lun, 7); disegnaSettimana(); } }, '›')),
     corrente ? null : h('button', { class: 'sec', style: 'margin-top:6px', onclick: () => { S.cal.sett = lunediDi(new Date()); disegnaSettimana(); } }, 'Torna a questa settimana'),
-    [0, 1, 2, 3, 4].map(i => cartaGiorno(piuGiorni(lun, i))),
+    giorni,
+    !conSabato ? h('button', { class: 'sec', style: 'margin-top:10px', onclick: () => { S.cal.sab[kLun] = true; disegnaSettimana(); } }, '＋ Aggiungi sabato (attività straordinarie)') : null,
+    conSabato && S.cal.sab[kLun] && !tutte.some(v => v.data === dSab) && chiaveG(oggi) !== chiaveG(sab) ? h('button', { class: 'sec', style: 'margin-top:10px', onclick: () => { delete S.cal.sab[kLun]; disegnaSettimana(); } }, 'Nascondi il sabato') : null,
     h('p', { class: 'aiuto centro', style: 'margin-top:14px' }, 'Tocca un giorno per aprirlo: lì registri inizio, pausa e fine lavoro e aggiungi clienti o lavori.')
   ], { indietro: true });
 }
@@ -689,116 +717,86 @@ function sezioneStato(dG) {
     h('button', { class: 'sec mini-b', onclick: async () => { await aggiornaStatoTutti(); disegnaCalendario(); } }, 'Aggiorna'));
 }
 function cartaVoce(v) {
-  let tempo = descTempo(v);
+  const altro = v.utente !== S.utente.nome;
+  let tempo = altro && v.stato === 'PROGRAMMATO' ? 'Programmato' : descTempo(v);
   if (v.stato === 'IN_CORSO') tempo += ' · fine entro le ' + (v.scadenza || '');
-  return h('button', { class: 'voce s-' + v.stato.toLowerCase(), onclick: () => apriMenuVoce(v) },
-    h('div', { class: 'testa' }, h('b', {}, v.cliente || v.lavoro), chip(v.stato)),
-    v.nome ? h('div', { class: 'sub' }, v.nome + (v.origine === 'SOPRALLUOGO' ? ' · sopralluogo' : '')) : null,
+  return h('button', { class: 'voce s-' + v.stato.toLowerCase() + (altro ? ' altro' : ''), onclick: () => apriMenuVoce(v) },
+    h('div', { class: 'testa' }, h('b', {}, v.cliente || v.lavoro), chipVoce(v)),
+    sottoVoce(v) ? h('div', { class: 'sub' }, sottoVoce(v)) : null,
+    altro ? h('div', { class: 'affidato' }, 'Affidato a ' + v.utente) : null,
     h('div', { class: 'tempo' }, tempo),
-    v.visibileA ? h('div', { class: 'vis' }, 'Visibile a: ' + descVis(v.visibileA)) : null,
+    v.noteCliente ? h('div', { class: 'sg-nota cli' }, 'ℹ️ ' + v.noteCliente) : null,
     v.stato === 'BOZZA' && v.mancanti && v.mancanti.length ? h('div', { class: 'man' }, 'Da completare: ' + v.mancanti.join(', ')) : null);
 }
-/** Attività di un altro utente resa visibile a me: sola lettura */
-function cartaCondivisa(v) {
-  let tempo = v.stato === 'PROGRAMMATO' ? 'Da avviare' : v.stato === 'IN_CORSO' ? 'In corso dalle ' + v.inizio : v.stato === 'IN_PAUSA' ? 'In pausa' : testoOrari(v) + ' · ' + oreIT(v.ore) + ' h';
-  return h('button', { class: 'voce condivisa s-' + v.stato.toLowerCase(), onclick: () => apriMenuCondivisa(v) },
-    h('div', { class: 'testa' }, h('b', {}, v.cliente || v.lavoro), chip(v.stato)),
-    v.nome ? h('div', { class: 'sub' }, v.nome) : null,
-    h('div', { class: 'tempo' }, tempo),
-    h('div', { class: 'vis' }, 'di ' + v.utente + ' · tocca per registrare il tuo orario'));
-}
-/** Menu di un'attività programmata da un collega e condivisa con me: registro il MIO orario e il MIO rapportino */
-function apriMenuCondivisa(v) {
-  const oggi = inizioGiorno(new Date()), eOggi = v.data === dmy(oggi), dt = parseDMY(v.data);
-  const master = S.utente.ruolo === 'MASTER';
-  const corpo = h('div', {},
-    h('div', { class: 'banner info' }, 'Programmato da ' + v.utente + ' e condiviso con te. Registri tu il tuo orario: il rapportino sarà tuo.'),
-    h('button', { class: 'az avvia', disabled: !eOggi, onclick: () => { chiudiSheet(); registraInizio(v); } }, ico('play'),
-      h('div', {}, 'Registra orario inizio lavoro', h('small', {}, eOggi ? 'Crea la tua attività e registra ora e minuti attuali' : 'Attivo solo nella giornata in corso'))),
-    h('button', { class: 'az', disabled: !(master || (dt && dt >= oggi)), onclick: async () => {
-      chiudiSheet();
-      const r = await eseguiOp('calAggiungi', { data: v.data, lavoro: v.lavoro, visibileA: '' });
-      avviso(r.esito === 'errore' ? r.errore : (r.esito === 'coda' ? 'Aggiunto sul telefono: verrà inviato appena c\'è connessione' : 'Aggiunto al tuo calendario'), r.esito === 'errore');
-      disegnaCalendario();
-    } }, ico('calendario'), h('div', {}, 'Aggiungi al mio calendario', h('small', {}, 'Per registrare l\'orario quando sarà il giorno'))));
-  sheet(v.cliente || v.lavoro, (v.nome ? v.nome + ' · ' : '') + v.data, corpo);
-}
-/** Scelta di chi può vedere l'attività (oltre a chi la inserisce). valore(): '' | '*' | [nomi] */
-function sceltaVisibilita(iniziale) {
-  const t = visTesto(iniziale), colleghi = (S.dati && S.dati.colleghi) || [];
-  const modo0 = t === '' ? 'solo' : t === '*' ? 'tutti' : 'alcuni';
-  const sel0 = t && t !== '*' ? t.split(';') : [];
-  const rs = h('input', { type: 'radio', name: 'vis', value: 'solo', checked: modo0 === 'solo' });
-  const rt = h('input', { type: 'radio', name: 'vis', value: 'tutti', checked: modo0 === 'tutti' });
-  const ra = h('input', { type: 'radio', name: 'vis', value: 'alcuni', checked: modo0 === 'alcuni' });
-  const checks = colleghi.map(n => h('input', { type: 'checkbox', value: n, checked: sel0.indexOf(n) >= 0 }));
-  const lista = h('div', { class: 'vis-lista', hidden: modo0 !== 'alcuni' }, colleghi.length ? colleghi.map((n, i) => h('label', { class: 'spunta' }, checks[i], n)) : h('div', { class: 'aiuto' }, 'Nessun altro utente attivo.'));
-  [rs, rt, ra].forEach(r => r.addEventListener('change', () => { lista.hidden = !ra.checked; }));
-  const el = h('div', { class: 'vis-box' }, h('label', {}, 'Chi può vedere questa attività oltre a te?'),
-    h('div', { class: 'radio vert' }, h('label', {}, rs, 'Solo io'), h('label', {}, rt, 'Tutti gli utenti'), h('label', {}, ra, 'Solo alcuni utenti')), lista,
-    S.utente && S.utente.ruolo !== 'MASTER' ? h('div', { class: 'aiuto' }, 'I master vedono comunque tutte le attività degli utenti base.') : null);
-  return { el: el, valore: () => (rt.checked ? '*' : ra.checked ? checks.filter(c => c.checked).map(c => c.value) : '') };
-}
-function apriVisibilita(v) {
-  const sc = sceltaVisibilita(v.visibileA);
-  sheet('Visibilità nel calendario', (v.cliente || v.lavoro) + ' · ' + v.data,
-    h('div', {}, sc.el, h('button', { class: 'pieno', onclick: async () => {
-      const val = sc.valore();
-      if (Array.isArray(val) && !val.length) { avviso('Scegli almeno un utente, oppure "Solo io"', true); return; }
-      chiudiSheet();
-      const r = await eseguiOp('calVisibilita', { voce: v.id, visibileA: val });
-      if (r.esito === 'errore') avviso(r.errore, true); else avviso(r.esito === 'coda' ? 'Salvato sul telefono: verrà inviato appena c\'è connessione' : 'Visibilità aggiornata');
-      if (S.cal.utente) { try { await caricaAltro(); } catch (e) { /* ignora */ } }
-      disegnaCalendario();
-    } }, 'Salva')));
-}
-
 function apriAggiungi(g) {
-  const d = S.dati;
-  const op = d.lavori.map(l => [l.etichetta, l.etichetta]);
-  const lav = selezioneConFiltro(op, (op[0] || [''])[0]);
+  const d = S.dati, master = calMaster();
+  const op = [['', 'Scegli cliente / lavoro…']].concat(d.lavori.map(l => [l.etichetta, l.etichetta]));
+  const lav = selezioneConFiltro(op, '');
   const dG = dmy(g);
-  const vis = sceltaVisibilita(leggi('ultime', {}).vis);
+  const assegna = master ? selezione([['', 'Me stesso (' + S.utente.nome + ')']].concat((d.utenti || []).filter(n => n !== S.utente.nome).map(n => [n, n])), S.cal.utente && S.cal.utente !== '*' ? S.cal.utente : '') : null;
   const corpo = h('div', {},
-    campo('Cliente | Lavoro', lav.el),
-    vis.el,
+    campo('Cliente | Lavoro *', lav.el),
+    assegna ? campo('Affidato a', assegna) : null,
     h('button', { class: 'pieno', onclick: async () => {
-      if (!lav.sel.value) { avviso('Scegli il cliente / lavoro', true); return; }
-      const perConto = S.cal.utente || '';
-      const visibileA = vis.valore();
-      if (Array.isArray(visibileA) && !visibileA.length) { avviso('Scegli almeno un utente, oppure "Solo io"', true); return; }
-      scrivi('ultime', Object.assign(leggi('ultime', {}), { vis: visibileA }));
+      if (!lav.sel.value) { segna(lav.sel, true); avviso('Scegli il cliente / lavoro: il campo è obbligatorio', true); return; }
+      const perConto = assegna ? assegna.value : '';
       chiudiSheet();
-      const r = await eseguiOp('calAggiungi', { data: dG, lavoro: lav.sel.value, perConto: perConto, visibileA: visibileA });
+      const r = await eseguiOp('calAggiungi', { data: dG, lavoro: lav.sel.value, perConto: perConto, visibileA: '' });
       if (r.esito === 'errore') avviso(r.errore, true);
       else {
-        if (perConto) { try { await caricaAltro(); } catch (e) { /* ignora */ } }
-        avviso(r.esito === 'coda' ? 'Aggiunto sul telefono: verrà inviato appena c\'è connessione' : 'Aggiunto al calendario');
+        if (S.cal.utente) { try { await caricaAltro(); } catch (e) { /* ignora */ } }
+        avviso(r.esito === 'coda' ? 'Aggiunto sul telefono: verrà inviato appena c\'è connessione' : 'Aggiunto al calendario' + (perConto ? ' di ' + perConto : ''));
       }
       disegnaCalendario();
     } }, ico('plus'), 'Aggiungi al ' + dG),
-    h('button', { class: 'sec', onclick: () => { const v2 = vis.valore(); chiudiSheet(); vai(vistaClienti, { tab: 'nuovo', calendario: dG, visibileA: Array.isArray(v2) && !v2.length ? '' : v2 }); } }, 'Cliente o lavoro non presente? Registra nuovo'));
+    h('button', { class: 'sec', onclick: () => { chiudiSheet(); vai(vistaClienti, { tab: 'nuovo', calendario: dG }); } }, 'Cliente o lavoro non presente? Registra nuovo'));
   sheet('Aggiungi al calendario', 'Giorno ' + dG, corpo);
+}
+/** Sposta un'attività non ancora avviata a un altro giorno, senza eliminarla */
+function apriSposta(v) {
+  const minimo = calMaster() ? '' : chiaveG(new Date());
+  const dt = h('input', { type: 'date', min: minimo || undefined, value: '' });
+  const corpo = h('div', {},
+    h('p', { class: 'aiuto' }, 'Attualmente: ' + v.data + '. L\'attività resta la stessa (cliente, lavoro e assegnatario), cambia solo il giorno.'),
+    campo('Nuovo giorno *', dt),
+    h('button', { class: 'pieno', onclick: async () => {
+      if (!dt.value) { avviso('Scegli il nuovo giorno', true); return; }
+      const nuovo = dt.value.split('-').reverse().join('-');
+      if (nuovo === v.data) { avviso('Hai scelto lo stesso giorno', true); return; }
+      chiudiSheet();
+      const r = await eseguiOp('calSposta', { voce: v.id, data: nuovo });
+      if (r.esito === 'errore') avviso(r.errore, true);
+      else {
+        if (S.cal.utente) { try { await caricaAltro(); } catch (e) { /* ignora */ } }
+        avviso(r.esito === 'coda' ? 'Spostamento salvato sul telefono: verrà inviato appena c\'è connessione' : 'Attività spostata al ' + nuovo);
+      }
+      rinfresca();
+    } }, 'Sposta'));
+  sheet('Sposta ad altro giorno', (v.cliente || v.lavoro) + (v.nome ? ' · ' + v.nome : ''), corpo);
 }
 
 function apriMenuVoce(v) {
   const oggiStr = dmy(new Date()), eOggi = v.data === oggiStr;
   const mio = v.utente === S.utente.nome, master = S.utente.ruolo === 'MASTER';
+  const pscad = permessoScaduto();
   const corpo = h('div', {});
+  if (v.localita || v.noteCliente || v.utente !== S.utente.nome) corpo.append(h('div', { class: 'banner info' },
+    v.utente !== S.utente.nome ? 'Affidato a ' + v.utente + '. ' : '', v.localita ? 'Località: ' + v.localita + '. ' : '', v.noteCliente ? 'Nota cliente: ' + v.noteCliente : ''));
+  if (mio && pscad && eOggi) corpo.append(h('div', { class: 'banner errore' }, 'Hai un permesso dalle ' + pscad + ': oggi non si può più registrare lavoro.'));
   if (v.stato === 'INVIATO') corpo.append(h('div', { class: 'banner info' }, 'Rapportino già inviato (' + v.inizio + ' → ' + v.fine + ', ' + oreIT(v.ore) + ' h).'));
   if (mio) {
-    corpo.append(h('button', { class: 'az avvia', disabled: !(eOggi && v.stato === 'PROGRAMMATO'), onclick: () => { chiudiSheet(); registraInizio(v); } }, ico('play'),
+    corpo.append(h('button', { class: 'az avvia', disabled: !(eOggi && v.stato === 'PROGRAMMATO') || !!pscad, onclick: () => { chiudiSheet(); registraInizio(v); } }, ico('play'),
       h('div', {}, 'Registra orario inizio lavoro', h('small', {}, v.stato === 'PROGRAMMATO' ? (eOggi ? 'Registra l\'ora e i minuti attuali' : 'Attivo solo nella giornata in corso') : 'Già registrato'))));
     if (v.stato === 'IN_CORSO') corpo.append(h('button', { class: 'az pausa', onclick: () => { chiudiSheet(); registraPausa(v); } }, ico('pausa'),
       h('div', {}, 'Metti in pausa', h('small', {}, 'Sospende il conteggio ore: potrai riprenderlo oggi prima di registrare la fine'))));
-    if (v.stato === 'IN_PAUSA') corpo.append(h('button', { class: 'az avvia', disabled: !eOggi, onclick: () => { chiudiSheet(); registraRiprendi(v); } }, ico('play'),
+    if (v.stato === 'IN_PAUSA') corpo.append(h('button', { class: 'az avvia', disabled: !eOggi || !!pscad, onclick: () => { chiudiSheet(); registraRiprendi(v); } }, ico('play'),
       h('div', {}, 'Riprendi il lavoro', h('small', {}, eOggi ? 'Riattiva il conteggio delle ore da adesso' : 'Attivo solo nella giornata in corso'))));
     corpo.append(h('button', { class: 'az ferma', disabled: v.stato !== 'IN_CORSO' && v.stato !== 'IN_PAUSA', onclick: () => { chiudiSheet(); if (v.stato === 'IN_PAUSA') concludiPausa(v); else apriFine(v); } }, ico('stop'),
       h('div', {}, v.stato === 'IN_PAUSA' ? 'Concludi il lavoro' : 'Registra orario fine lavoro', h('small', {}, v.stato === 'IN_CORSO' ? 'Ora attuale oppure un altro orario dello stesso giorno' : v.stato === 'IN_PAUSA' ? 'Fine all\'orario della pausa, senza riprendere' : 'Prima registra l\'inizio'))));
     corpo.append(h('button', { class: 'az', disabled: v.stato !== 'BOZZA', onclick: () => { chiudiSheet(); vai(vistaBozza, v.id); } }, ico('rapportini'), h('div', {}, 'Completa rapportino', h('small', {}, v.stato === 'BOZZA' ? 'Apre la bozza nella sezione Rapportini' : v.stato === 'INVIATO' ? 'Già inviato' : 'Disponibile dopo inizio e fine lavoro'))));
   }
-  if ((mio || master) && v.stato !== 'INVIATO') {
-    corpo.append(h('button', { class: 'az', onclick: () => { chiudiSheet(); apriVisibilita(v); } }, ico('clienti'), h('div', {}, 'Chi può vedere questa attività', h('small', {}, 'Ora visibile a: ' + descVis(v.visibileA)))));
+  if ((mio || master) && v.stato === 'PROGRAMMATO') {
+    corpo.append(h('button', { class: 'az', onclick: () => { chiudiSheet(); apriSposta(v); } }, ico('calendario'), h('div', {}, 'Sposta ad altro giorno', h('small', {}, 'Cambia la data senza eliminare e reinserire'))));
   }
   if (master && v.stato !== 'INVIATO') {
     corpo.append(h('button', { class: 'az', onclick: () => { chiudiSheet(); apriOrariMaster(v); } }, ico('matita'), h('div', {}, 'Imposta orari (solo master)', h('small', {}, 'Inserisce inizio e fine di un giorno qualsiasi'))));
@@ -1186,29 +1184,53 @@ function corpoArchivio() {
 }
 function corpoConsulta() {
   const lista = h('div', {});
-  const q = h('input', { type: 'search', placeholder: 'Cerca cliente, lavoro, indirizzo o telefono…', oninput: () => disegna() });
+  const q = h('input', { type: 'search', placeholder: 'Cerca cliente, lavoro, località, note o telefono…', oninput: () => disegna() });
   function disegna() {
     const t = q.value.trim().toLowerCase();
-    const f = S.anag.filter(c => !t || [c.nome, c.sede, c.cantiere, c.tel.join(' '), c.lavori.map(l => l.nome + ' ' + l.descr + ' ' + l.tipologia).join(' ')].join(' ').toLowerCase().includes(t));
-    lista.replaceChildren(...(f.length ? f.map(schedaCliente) : [vuoto('clienti', S.anag.length ? 'Nessun risultato.' : 'Anagrafica non ancora scaricata: collegati a Internet.')]));
+    const f = S.anag.filter(c => !t || [c.nome, c.sede, c.cantiere, c.localita, c.note, c.tel.join(' '), (c.telNomi || []).join(' '), c.lavori.map(l => l.nome + ' ' + l.descr + ' ' + l.tipologia).join(' ')].join(' ').toLowerCase().includes(t));
+    const att = f.filter(c => c.lavori.length), non = f.filter(c => !c.lavori.length);
+    lista.replaceChildren(
+      ...(att.length ? [h('h3', { class: 'sez-cli' }, 'Clienti con lavori attivi', h('span', { class: 'chip bozza' }, att.length))].concat(att.map(schedaCliente)) : []),
+      ...(non.length ? [h('h3', { class: 'sez-cli secondo' }, 'Clienti senza lavori attivi', h('span', { class: 'chip' }, non.length))].concat(non.map(schedaCliente)) : []),
+      ...(f.length ? [] : [vuoto('clienti', S.anag.length ? 'Nessun risultato.' : 'Anagrafica non ancora scaricata: collegati a Internet.')]));
   }
   disegna();
   return [q, h('p', { class: 'aiuto' }, S.anag.length + ' clienti in anagrafica · mostrati solo i lavori attivi'), lista];
 }
+/** Indirizzo suddiviso in via/piazza, civico, località e provincia (tutti obbligatori) */
+function campiIndirizzo(c) {
+  const via = h('input', { type: 'text', value: c.via || '', autocomplete: 'off', placeholder: 'Via / Piazza' });
+  const civico = h('input', { type: 'text', value: c.civico || '', autocomplete: 'off', placeholder: 'N.' });
+  const loc = h('input', { type: 'text', value: c.localita || '', autocomplete: 'off', placeholder: 'Località' });
+  const prov = h('input', { type: 'text', value: c.provincia || '', autocomplete: 'off', autocapitalize: 'characters', maxlength: 2, placeholder: 'TO' });
+  const el = h('div', {}, campo('Via / Piazza *', via), h('div', { class: 'riga2 civ' }, campo('Civico *', civico), campo('Provincia *', prov)), campo('Località *', loc));
+  return { el: el, via: via, civico: civico, loc: loc, prov: prov,
+    errore: () => !via.value.trim() ? 'Indirizzo: indica la via o la piazza' : !civico.value.trim() ? 'Indirizzo: indica il numero civico' : !loc.value.trim() ? 'Indirizzo: indica la località'
+      : !/^[A-Za-z]{2}$/.test(prov.value.trim()) ? 'Indirizzo: indica la provincia (2 lettere, es. TO)' : '',
+    valori: () => ({ via: via.value.trim(), civico: civico.value.trim(), localita: loc.value.trim(), provincia: prov.value.trim().toUpperCase() }) };
+}
+/** Telefono con, a fianco, il nome della persona (facoltativo) */
+function campoTelefono(etichetta, tel, nome) {
+  return h('div', { class: 'riga2 tel' }, campo(etichetta, tel), campo('Nome (facoltativo)', nome));
+}
 /** Solo master: modifica dei dati del cliente (il nome resta quello di anagrafica) */
 function modificaCliente(c) {
   if (!navigator.onLine) { avviso('Serve la connessione per modificare l\'anagrafica', true); return; }
-  const sede = h('input', { type: 'text', value: c.sede || '', autocomplete: 'off' });
+  const ind = campiIndirizzo(c);
   const ubic = h('input', { type: 'text', value: c.cantiere && c.cantiere !== c.sede ? c.cantiere : '', placeholder: 'Lascia vuoto se uguale alla sede', autocomplete: 'off' });
   const cf = h('input', { type: 'text', value: c.cf || '', autocapitalize: 'characters', autocomplete: 'off' }), piva = h('input', { type: 'text', value: c.piva || '', inputmode: 'numeric', autocomplete: 'off' });
+  const tn = (c.telNomi || []);
   const t1 = h('input', { type: 'tel', value: c.tel[0] || '' }), t2 = h('input', { type: 'tel', value: c.tel[1] || '' }), t3 = h('input', { type: 'tel', value: c.tel[2] || '' });
+  const n1 = h('input', { type: 'text', value: tn[0] || '' }), n2 = h('input', { type: 'text', value: tn[1] || '' }), n3 = h('input', { type: 'text', value: tn[2] || '' });
   const email = h('input', { type: 'email', value: c.email || '', autocomplete: 'off' });
+  const note = h('textarea', { placeholder: 'Note sul cliente (facoltative): le vedono tutti gli utenti, anche nel calendario' }); note.value = c.note || '';
   const salva = h('button', { class: 'pieno', onclick: async () => {
-    if (!sede.value.trim()) { avviso('Inserisci l\'indirizzo di residenza / sede', true); return; }
+    const er = ind.errore();
+    if (er) { avviso(er, true); return; }
     if (email.value.trim() && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.value.trim())) { avviso('Email del cliente non valida', true); return; }
     salva.disabled = true; salva.textContent = 'Salvataggio…';
-    const r = await eseguiOp('clienteModifica', { cliente: c.nome, sede: sede.value.trim(), cantiere: ubic.value.trim(), cf: cf.value.trim().toUpperCase(), piva: piva.value.trim(),
-      t1: t1.value.trim(), t2: t2.value.trim(), t3: t3.value.trim(), email: email.value.trim() });
+    const r = await eseguiOp('clienteModifica', Object.assign({ cliente: c.nome, cantiere: ubic.value.trim(), cf: cf.value.trim().toUpperCase(), piva: piva.value.trim(),
+      t1: t1.value.trim(), t2: t2.value.trim(), t3: t3.value.trim(), n1: n1.value.trim(), n2: n2.value.trim(), n3: n3.value.trim(), email: email.value.trim(), note: note.value.trim() }, ind.valori()));
     if (r.esito === 'errore') { avviso(r.errore, true); salva.disabled = false; salva.textContent = 'Salva modifiche'; return; }
     chiudiSheet();
     try { await caricaAnagrafica(); } catch (e) { /* si aggiorna alla prossima apertura */ }
@@ -1216,8 +1238,10 @@ function modificaCliente(c) {
   } }, 'Salva modifiche');
   sheet('Modifica cliente', c.nome, h('div', {},
     h('p', { class: 'aiuto' }, 'Il nome del cliente non si modifica: è il riferimento di lavori, calendario, rapportini e cartelle.'),
-    campo('Indirizzo residenza / sede *', sede), campo('Ubicazione cantiere (se diversa)', ubic), campo('Codice fiscale', cf), campo('Partita IVA', piva),
-    campo('Telefono 1', t1), campo('Telefono 2', t2), campo('Telefono 3', t3), campo('Email del cliente', email), salva,
+    !c.via && c.sede ? h('div', { class: 'banner info' }, 'Indirizzo attuale: ' + c.sede + '. Compila i campi qui sotto per suddividerlo.') : null,
+    ind.el, campo('Ubicazione cantiere (se diversa)', ubic), campo('Codice fiscale', cf), campo('Partita IVA', piva),
+    campoTelefono('Telefono 1', t1, n1), campoTelefono('Telefono 2', t2, n2), campoTelefono('Telefono 3', t3, n3), campo('Email del cliente', email),
+    campo('Note', note), salva,
     h('button', { class: 'sec', onclick: chiudiSheet }, 'Annulla')), { fisso: true });
 }
 /** Solo master: modifica di un lavoro attivo (tipologia, descrizione, indirizzo); nome e riferimento non cambiano */
@@ -1245,13 +1269,18 @@ function modificaLavoro(l, c) {
 function schedaCliente(c) {
   const mappa = ind => 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(ind);
   const master = S.utente.ruolo === 'MASTER';
+  const link = (href, testo, icona) => href ? h('a', { class: 'lnk-foto', href: href, target: '_blank', rel: 'noopener' }, ico(icona || 'doc'), testo) : null;
+  const tn = c.telNomi || [];
+  const cartelle = [link(c.linkFoto, 'Cartella foto', 'foto')].concat(master ? [link(c.linkDdt, 'DDT · Ricevute · Fatture'), link(c.linkRapp, 'Rapportini completi inviati'), link(c.linkCons, 'Consuntivi')] : []).filter(Boolean);
   return h('details', { class: 'cli', open: S.tmp.apriCliente === c.nome },
-    h('summary', {}, h('div', {}, c.nome, h('small', {}, c.sede || 'indirizzo non indicato')), h('span', { class: 'chip ' + (c.lavori.length ? 'bozza' : '') }, c.lavori.length + (c.lavori.length === 1 ? ' lavoro' : ' lavori'))),
+    h('summary', {}, h('div', {}, c.nome, h('small', {}, c.localita || c.sede || 'indirizzo non indicato')), h('span', { class: 'chip ' + (c.lavori.length ? 'bozza' : '') }, c.lavori.length + (c.lavori.length === 1 ? ' lavoro' : ' lavori'))),
     h('div', { class: 'cli-corpo' },
       c.sede ? h('div', { class: 'r' }, ico('pin'), h('div', {}, h('small', { class: 'muto' }, 'Sede / residenza'), h('br'), h('a', { href: mappa(c.sede), target: '_blank', rel: 'noopener' }, c.sede))) : null,
       c.cantiere && c.cantiere !== c.sede ? h('div', { class: 'r' }, ico('pin'), h('div', {}, h('small', { class: 'muto' }, 'Ubicazione cantiere'), h('br'), h('a', { href: mappa(c.cantiere), target: '_blank', rel: 'noopener' }, c.cantiere))) : null,
-      c.tel.map(t => h('div', { class: 'r' }, ico('tel'), h('a', { href: 'tel:' + t.replace(/[^\d+]/g, '') }, t))),
+      c.tel.map((t, i) => h('div', { class: 'r' }, ico('tel'), h('a', { href: 'tel:' + t.replace(/[^\d+]/g, '') }, t), tn[i] ? h('small', { class: 'muto' }, ' · ' + tn[i]) : null)),
       c.email ? h('div', { class: 'r' }, ico('mail'), h('a', { href: 'mailto:' + c.email }, c.email)) : null,
+      c.note ? h('div', { class: 'nota-cli' }, h('small', { class: 'muto' }, 'Note'), h('div', {}, c.note)) : null,
+      cartelle.length ? h('div', { class: 'lav-az cartelle' }, cartelle) : (master ? h('div', { class: 'lav-az cartelle' }, h('small', { class: 'muto' }, 'Cartelle del cliente: compaiono dopo la manutenzione notturna o dopo aver salvato i dati del cliente.')) : null),
       master ? h('div', { class: 'lav-az' }, h('button', { class: 'sec mini-b', onclick: () => modificaCliente(c) }, 'Modifica dati cliente')) : null,
       h('b', {}, 'Lavori attivi'),
       c.lavori.length ? c.lavori.map(l => h('div', { class: 'lav' }, l.nome, h('small', {}, [l.tipologia, l.indirizzo].filter(Boolean).join(' · ')),
@@ -1264,13 +1293,15 @@ function corpoNuovo(opz) {
   const d = S.dati;
   if (!d) return h('p', {}, 'Dati non ancora scaricati: collegati a Internet e riapri l\'app.');
   const NUOVO = '__nuovo__';
-  const selCli = selezione([[NUOVO, '➕ NUOVO CLIENTE']].concat(d.clienti.map(c => [c, c])), d.clienti[0] || NUOVO);
+  const selCli = selezione([['', 'Scegli un cliente…'], [NUOVO, '➕ NUOVO CLIENTE']].concat(d.clienti.map(c => [c, c])), '');
   const nome = h('input', { type: 'text', autocomplete: 'off', placeholder: 'Cognome e Nome oppure Ragione sociale' });
-  const sede = h('input', { type: 'text', autocomplete: 'off', placeholder: 'Via, numero, CAP, città' });
+  const ind = campiIndirizzo({});
   const uguale = h('input', { type: 'radio', name: 'ub', checked: true }), diversa = h('input', { type: 'radio', name: 'ub' });
   const ubic = h('input', { type: 'text', placeholder: 'Indirizzo cantiere (se diverso)', autocomplete: 'off' });
   const cf = h('input', { type: 'text', autocapitalize: 'characters', autocomplete: 'off' }), piva = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'off' });
   const t1 = h('input', { type: 'tel' }), t2 = h('input', { type: 'tel' }), t3 = h('input', { type: 'tel' });
+  const n1 = h('input', { type: 'text' }), n2 = h('input', { type: 'text' }), n3 = h('input', { type: 'text' });
+  const noteCli = h('textarea', { placeholder: 'Note sul cliente (facoltative)' });
   const email = h('input', { type: 'email', autocomplete: 'off' });
   const tipologia = selezione(d.tipologie.map(t => [t, t]), d.tipologie[0] || '');
   const descr = h('input', { type: 'text', placeholder: 'Utile per distinguere più lavori simili (facoltativa)' });
@@ -1284,10 +1315,10 @@ function corpoNuovo(opz) {
     h('div', { class: 'aiuto' }, 'Le ore verranno aggiunte alla giornata come bozza nella sezione Rapportini: poi completa i dati e invia.'));
   [sopNo, sopSi].forEach(r => r.addEventListener('change', () => { boxSop.hidden = !sopSi.checked; }));
   const sezNuovo = h('div', {}, h('div', { class: 'sezione' }),
-    campo('Cognome e Nome – Ragione sociale *', nome), campo('Indirizzo residenza / sede *', sede),
+    campo('Cognome e Nome – Ragione sociale *', nome), ind.el,
     h('label', {}, 'Ubicazione cantiere'), h('div', { class: 'radio' }, h('label', {}, uguale, 'Uguale alla sede'), h('label', {}, diversa, 'Diversa')),
     campo('Indirizzo ubicazione cantiere (se diversa)', ubic), campo('Codice fiscale', cf), campo('Partita IVA', piva),
-    campo('Telefono 1 *', t1), campo('Telefono 2', t2), campo('Telefono 3', t3), campo('Email del cliente', email));
+    campoTelefono('Telefono 1 *', t1, n1), campoTelefono('Telefono 2', t2, n2), campoTelefono('Telefono 3', t3, n3), campo('Email del cliente', email), campo('Note', noteCli));
   const invia = h('button', { class: 'pieno', onclick: () => salva() }, 'Registra');
   const aggiorna = () => { sezNuovo.hidden = selCli.value !== NUOVO; };
   selCli.addEventListener('change', aggiorna);
@@ -1295,8 +1326,9 @@ function corpoNuovo(opz) {
   async function salva() {
     const nuovo = selCli.value === NUOVO;
     let err = '';
-    if (nuovo && !nome.value.trim()) err = 'Inserisci cognome e nome / ragione sociale';
-    else if (nuovo && !sede.value.trim()) err = 'Inserisci l\'indirizzo di residenza / sede';
+    if (!selCli.value) { segna(selCli, true); err = 'Scegli il cliente (oppure NUOVO CLIENTE): il campo è obbligatorio'; }
+    else if (nuovo && !nome.value.trim()) err = 'Inserisci cognome e nome / ragione sociale';
+    else if (nuovo && ind.errore()) err = ind.errore();
     else if (nuovo && !t1.value.trim()) err = 'Inserisci almeno il telefono 1';
     else if (nuovo && email.value.trim() && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.value.trim())) err = 'Email del cliente non valida';
     else if (!tipologia.value) err = 'Scegli la tipologia di attività';
@@ -1310,7 +1342,7 @@ function corpoNuovo(opz) {
     }
     if (err) { avviso(err, true); return; }
     const payload = {
-      nuovo: nuovo, cliente: nuovo ? '' : selCli.value, nome: nome.value.trim(), sede: sede.value.trim(), ubicDiversa: diversa.checked, ubic: ubic.value.trim(),
+      nuovo: nuovo, cliente: nuovo ? '' : selCli.value, nome: nome.value.trim(), via: ind.valori().via, civico: ind.valori().civico, localita: ind.valori().localita, provincia: ind.valori().provincia, note: noteCli.value.trim(), n1: n1.value.trim(), n2: n2.value.trim(), n3: n3.value.trim(), ubicDiversa: diversa.checked, ubic: ubic.value.trim(),
       cf: cf.value.trim().toUpperCase(), piva: piva.value.trim(), t1: t1.value.trim(), t2: t2.value.trim(), t3: t3.value.trim(), email: email.value.trim(),
       tipologia: tipologia.value, descr: descr.value.trim(), ubicLavoro: ubicLav.value.trim(), sopralluogo: sopralluogo, calendario: opz.calendario || '', visibileA: opz.visibileA || ''
     };
@@ -1342,42 +1374,52 @@ function corpoNuovo(opz) {
 // ============================================================ FERIE, STORICO, CODA
 function vistaFerie() {
   const d = S.dati;
-  if (!d) { mostra('Ferie e malattia', h('p', {}, 'Dati non ancora scaricati: collegati a Internet e riapri l\'app.'), { indietro: true }); return; }
+  if (!d) { mostra('Ferie, malattia e permessi', h('p', {}, 'Dati non ancora scaricati: collegati a Internet e riapri l\'app.'), { indietro: true }); return; }
   const master = S.utente.ruolo === 'MASTER';
   const selConto = master ? selezione([['', '(per me stesso)']].concat(d.utenti.map(n => [n, n])), '') : null;
-  const oggi = chiaveG(new Date()), sette = chiaveG(piuGiorni(inizioGiorno(new Date()), -7));
-  const rF = h('input', { type: 'radio', name: 'tipoass', value: 'FERIE', checked: true }), rM = h('input', { type: 'radio', name: 'tipoass', value: 'MALATTIA' });
+  const oggi = chiaveG(new Date()), sette = chiaveG(piuGiorni(inizioGiorno(new Date()), -7)), domani = chiaveG(piuGiorni(inizioGiorno(new Date()), 1));
+  const rF = h('input', { type: 'radio', name: 'tipoass', value: 'FERIE', checked: true }), rM = h('input', { type: 'radio', name: 'tipoass', value: 'MALATTIA' }), rP = h('input', { type: 'radio', name: 'tipoass', value: 'PERMESSO' });
   const dal = h('input', { type: 'date', min: oggi }), al = h('input', { type: 'date', min: oggi });
+  const ora = h('input', { type: 'time' });
   const cert = h('input', { type: 'text', placeholder: 'es. 123456789', autocomplete: 'off', maxlength: 60 });
   const note = h('textarea', { placeholder: 'Note (facoltative)' });
   const boxCert = h('div', { hidden: true }, campo('Numero certificato medico *', cert, 'Il numero del certificato fornito dal medico competente.'));
-  const lDal = h('label', {}, 'Primo giorno di ferie'), lAl = h('label', {}, 'Ultimo giorno di ferie');
+  const boxAl = h('div', {}, h('label', {}, 'Ultimo giorno di ferie'), al);
+  const boxOra = h('div', { hidden: true }, campo('Dalle ore *', ora, 'Da quest\'ora il permesso è in vigore: un lavoro ancora in corso termina in automatico e nel giorno non si registrano più ore. Le ore di permesso risultano per differenza sul totale di ' + maxOreGiorno() + ' ore.'));
+  const lDal = h('label', {}, 'Primo giorno di ferie');
   const invia = h('button', { class: 'pieno', onclick: () => salva() }, 'Invia richiesta ferie');
-  const mal = () => rM.checked;
+  const tipo = () => (rM.checked ? 'MALATTIA' : rP.checked ? 'PERMESSO' : 'FERIE');
   function aggiorna() {
-    boxCert.hidden = !mal();
-    dal.min = al.min = mal() ? sette : oggi;
-    lDal.textContent = mal() ? 'Primo giorno di malattia' : 'Primo giorno di ferie';
-    lAl.textContent = mal() ? 'Ultimo giorno di malattia' : 'Ultimo giorno di ferie';
-    invia.textContent = mal() ? 'Invia segnalazione malattia' : 'Invia richiesta ferie';
+    const t = tipo();
+    boxCert.hidden = t !== 'MALATTIA'; boxOra.hidden = t !== 'PERMESSO'; boxAl.hidden = t === 'PERMESSO';
+    dal.min = al.min = t === 'MALATTIA' ? sette : t === 'PERMESSO' ? domani : oggi;
+    lDal.textContent = t === 'MALATTIA' ? 'Primo giorno di malattia' : t === 'PERMESSO' ? 'Giorno del permesso' : 'Primo giorno di ferie';
+    boxAl.firstChild.textContent = t === 'MALATTIA' ? 'Ultimo giorno di malattia' : 'Ultimo giorno di ferie';
+    invia.textContent = t === 'MALATTIA' ? 'Invia segnalazione malattia' : t === 'PERMESSO' ? 'Invia richiesta permesso' : 'Invia richiesta ferie';
   }
-  [rF, rM].forEach(r => r.addEventListener('change', aggiorna));
+  [rF, rM, rP].forEach(r => r.addEventListener('change', aggiorna));
   const conv = v => v.split('-').reverse().join('-');
   async function salva() {
-    if (!dal.value || !al.value) { avviso('Indica il primo e l\'ultimo giorno', true); return; }
-    if (al.value < dal.value) { avviso('L\'ultimo giorno è precedente al primo', true); return; }
-    if (mal() && !cert.value.trim()) { avviso('Indica il numero del certificato medico', true); return; }
+    const t = tipo();
+    if (!dal.value || (t !== 'PERMESSO' && !al.value)) { avviso(t === 'PERMESSO' ? 'Indica il giorno del permesso' : 'Indica il primo e l\'ultimo giorno', true); return; }
+    if (t !== 'PERMESSO' && al.value < dal.value) { avviso('L\'ultimo giorno è precedente al primo', true); return; }
+    if (t === 'MALATTIA' && !cert.value.trim()) { avviso('Indica il numero del certificato medico', true); return; }
+    if (t === 'PERMESSO') {
+      if (!ora.value) { avviso('Indica da che ora inizia il permesso', true); return; }
+      if (dal.value < domani) { avviso('Il permesso va richiesto almeno un giorno prima', true); return; }
+    }
     const testo0 = invia.textContent;
     invia.disabled = true; invia.textContent = 'Invio…';
-    const r = await eseguiOp('ferie', { perConto: selConto ? selConto.value : '', tipo: mal() ? 'MALATTIA' : 'FERIE', certificato: mal() ? cert.value.trim() : '', dal: conv(dal.value), al: conv(al.value), note: note.value.trim() });
+    const giorno = conv(dal.value);
+    const r = await eseguiOp('ferie', { perConto: selConto ? selConto.value : '', tipo: t, certificato: t === 'MALATTIA' ? cert.value.trim() : '', ora: t === 'PERMESSO' ? ora.value : '', dal: giorno, al: t === 'PERMESSO' ? giorno : conv(al.value), note: note.value.trim() });
     if (r.esito === 'errore') { avviso(r.errore, true); invia.disabled = false; invia.textContent = testo0; return; }
     S.pila = [[vistaHome]];
-    vistaEsito(r.esito, mal() ? 'Malattia' : 'Ferie', r.esito === 'coda' ? 'La richiesta partirà appena c\'è connessione.' : (mal() ? 'Segnalazione inviata.' : 'Richiesta inviata.'));
+    vistaEsito(r.esito, t === 'MALATTIA' ? 'Malattia' : t === 'PERMESSO' ? 'Permesso' : 'Ferie', r.esito === 'coda' ? 'La richiesta partirà appena c\'è connessione.' : (t === 'MALATTIA' ? 'Segnalazione inviata.' : 'Richiesta inviata.'));
   }
-  mostra('Ferie e malattia', [selConto ? campo('Richiesta per conto di', selConto, 'Solo utenti master') : null,
-    h('div', {}, h('label', {}, 'Di cosa si tratta?'), h('div', { class: 'radio vert' }, h('label', {}, rF, 'Ferie'), h('label', {}, rM, 'Malattia (segnalazione, non è una richiesta)'))),
-    h('div', {}, lDal, dal), h('div', {}, lAl, al), boxCert,
-    h('p', { class: 'aiuto' }, 'Sabati, domeniche e festività non vengono contati. Giorni di ferie e di malattia compaiono nel Calendario lavori e nel riepilogo presenze del mese. Per la malattia puoi indicare anche giorni dei 7 giorni precedenti.'),
+  mostra('Ferie, malattia e permessi', [selConto ? campo('Richiesta per conto di', selConto, 'Solo utenti master') : null,
+    h('div', {}, h('label', {}, 'Di cosa si tratta?'), h('div', { class: 'radio vert' }, h('label', {}, rF, 'Ferie'), h('label', {}, rM, 'Malattia (segnalazione, non è una richiesta)'), h('label', {}, rP, 'Permesso (giorno e ora, da chiedere almeno un giorno prima)'))),
+    h('div', {}, lDal, dal), boxAl, boxOra, boxCert,
+    h('p', { class: 'aiuto' }, 'Sabati, domeniche e festività non vengono contati. Ferie, malattia e permessi compaiono nel Calendario lavori e nel riepilogo presenze del mese. Per la malattia puoi indicare anche giorni dei 7 giorni precedenti.'),
     campo('Note', note), invia], { indietro: true });
 }
 async function vistaStorico() {
@@ -1402,6 +1444,7 @@ function descrizione(it) {
     case 'bozzaSalva': return '💾 Salvataggio bozza · ' + nomeV();
     case 'calAggiungi': return '📅 Calendario: aggiunta · ' + p.lavoro + ' · ' + p.data;
     case 'calVisibilita': return '👁 Visibilità calendario · ' + nomeV();
+    case 'calSposta': return '📅 Calendario: spostamento · ' + nomeV() + ' → ' + p.data;
     case 'calElimina': return '📅 Calendario: eliminazione · ' + nomeV();
     case 'calInizio': return '▶ Inizio lavoro ' + hhmm(it.creatoIl) + ' · ' + nomeV();
     case 'calFine': return '■ Fine lavoro ' + (p.modo === 'ALTRO' ? p.ora : hhmm(it.creatoIl)) + ' · ' + nomeV();
@@ -1412,7 +1455,7 @@ function descrizione(it) {
     case 'foto': return '📷 Foto · ' + p.lavoro + ' · ' + fmtKB(it.blob ? it.blob.size : 0);
     case 'documento': return '🧾 ' + (p.tipoDoc || 'Documento') + ' · ' + p.lavoro + ' · ' + fmtKB(it.blob ? it.blob.size : 0);
     case 'cliente': return '🏗️ Cliente / lavoro · ' + (p.nuovo ? p.nome : p.cliente) + ' · ' + p.tipologia;
-    case 'ferie': return (p.tipo === 'MALATTIA' ? '🩺 Malattia dal ' : '🌴 Ferie dal ') + p.dal + ' al ' + p.al;
+    case 'ferie': return p.tipo === 'PERMESSO' ? '⏰ Permesso ' + p.dal + ' dalle ' + p.ora : (p.tipo === 'MALATTIA' ? '🩺 Malattia dal ' : '🌴 Ferie dal ') + p.dal + ' al ' + p.al;
     default: return it.tipo;
   }
 }
