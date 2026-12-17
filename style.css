@@ -218,3 +218,4 @@ details.cli[open] summary { border-bottom: 1px solid #eef1f7; }
 .voce .affidato, .sg-riga .affidato { display: block; margin-top: 3px; font-size: .82rem; font-weight: 600; color: var(--blu-scuro, #1e40af); }
 .voce.altro { border-style: dashed; }
 .chip.programmato { background: #e2e8f0; color: #475569; }
+.sez-mie { display:block; margin:12px 0 6px; }
