@@ -8,7 +8,7 @@ const DEF = {
 const CFG = Object.assign({}, window.APP_CONFIG || {});
 CFG.FOTO = Object.assign({}, DEF.FOTO, CFG.FOTO || {});
 CFG.DOC = Object.assign({}, DEF.DOC, CFG.DOC || {});
-CFG.VERSIONE = '6.0.3';                        // la versione è quella dell'app, non quella scritta in config.js
+CFG.VERSIONE = '6.0.4';                        // la versione è quella dell'app, non quella scritta in config.js
 const serverVecchio = () => { const v = String((S.dati && S.dati.versioneApi) || '0').split('.').map(Number); return v[0] < 6; };
 const S = { utente: null, dati: null, anag: [], vociBase: [], vociAltro: [], condivise: [], assenzeBase: [], assenzeAltro: [], coda: [], token: null, tokenExp: 0, pila: [], tk: 0,
   cal: { giorno: null, sett: null, utente: null, sab: {} }, tmp: {}, risultati: {}, filtroBozze: '', statoTutti: null, archivio: null };
@@ -509,7 +509,7 @@ function selezioneConFiltro(opzioni, valore) {
 }
 const segna = (el, err) => el.classList.toggle('err-campo', !!err);
 const vuoto = (icona, testo, bottone) => h('div', { class: 'vuoto-msg' }, ico(icona), h('div', {}, testo), bottone || null);
-const chip = stato => h('span', { class: 'chip ' + stato.toLowerCase() }, { PROGRAMMATO: 'Da fare', IN_CORSO: 'In corso', IN_PAUSA: 'In pausa', BOZZA: 'Bozza', INVIATO: 'Inviato' }[stato] || stato);
+const chip = stato => h('span', { class: 'chip ' + stato.toLowerCase() }, { PROGRAMMATO: S.utente && S.utente.ruolo === 'MASTER' ? 'Programmato' : 'Da fare', IN_CORSO: 'In corso', IN_PAUSA: 'In pausa', BOZZA: 'Bozza', INVIATO: 'Inviato' }[stato] || stato);
 
 // ============================================================ ACCESSO
 function vistaLogin(messaggio) {
@@ -615,7 +615,7 @@ function selettoreUtente(ridisegna) {
 const lunediDi = d => { const x = inizioGiorno(d); return piuGiorni(x, -((x.getDay() + 6) % 7)); };
 /** Riga "cliente · lavoro · località" e nota del cliente, comuni a vista giorno e settimana */
 const sottoVoce = v => [v.nome ? v.nome + (v.origine === 'SOPRALLUOGO' ? ' (sopralluogo)' : '') : '', v.localita || ''].filter(Boolean).join(' · ');
-const chipVoce = v => (v.utente !== S.utente.nome && v.stato === 'PROGRAMMATO' ? h('span', { class: 'chip programmato' }, 'Programmato') : chip(v.stato));
+const chipVoce = v => ((v.utente !== S.utente.nome || calMaster()) && v.stato === 'PROGRAMMATO' ? h('span', { class: 'chip programmato' }, 'Programmato') : chip(v.stato));
 function disegnaCalendario() {
   iniziaCal();
   const g = S.cal.giorno, oggi = inizioGiorno(new Date()), dG = dmy(g), eOggi = chiaveG(g) === chiaveG(oggi);
@@ -703,7 +703,7 @@ function rigaGruppoSett(g) {
   const v0 = g.voci[0];
   return h('div', { class: 'sg-riga' },
     h('div', { class: 'sg-l' }, h('span', {}, h('b', {}, g.cliente || g.lavoro), sottoVoce(v0) ? ' · ' + sottoVoce(v0) : '')),
-    g.voci.map(v => h('div', { class: 'sl-riga' }, h('span', { class: 'sl-u' }, v.utente), chipVoce(v), v.stato !== 'PROGRAMMATO' ? h('small', {}, descTempo(v)) : null)),
+    g.voci.map(v => h('span', { class: 'sl-riga tocca', role: 'button', onclick: e => { e.stopPropagation(); apriMenuVoce(v); } }, h('span', { class: 'sl-u' }, v.utente), chipVoce(v), v.stato !== 'PROGRAMMATO' ? h('small', {}, descTempo(v)) : null)),
     g.voci.filter(v => v.note).map(v => h('div', { class: 'sg-nota' }, '📝 ' + (g.voci.length > 1 ? v.utente + ': ' : '') + v.note)),
     v0.noteCliente ? h('div', { class: 'sg-nota cli' }, 'ℹ️ ' + v0.noteCliente) : null);
 }
@@ -729,7 +729,7 @@ function sezioneStato(dG) {
     S.statoTutti === null ? h('p', { class: 'aiuto' }, 'Collegati a Internet per vedere chi ha registrato inizio, pausa o fine.') : null,
     nomi.map(et => { const g = gruppi[et].slice().sort(ordina); return h('div', { class: 'sl-gruppo' },
       h('b', {}, g[0].cliente || et), g[0].nome ? h('small', {}, ' · ' + g[0].nome) : null,
-      g.map(v => h('div', { class: 'sl-riga' }, h('span', { class: 'sl-u' }, v.utente), chipVoce(v), v.stato !== 'PROGRAMMATO' ? h('small', {}, descTempo(v)) : null))); }),
+      g.map(v => h('button', { class: 'sl-riga tocca', onclick: () => apriMenuVoce(v) }, h('span', { class: 'sl-u' }, v.utente), chipVoce(v), v.stato !== 'PROGRAMMATO' ? h('small', {}, descTempo(v)) : null))); }),
     S.statoTutti !== null && !nomi.length ? h('p', { class: 'aiuto' }, 'Nessuna attività registrata per questo giorno.') : null,
     h('button', { class: 'sec mini-b', onclick: async () => { await aggiornaStatoTutti(); disegnaCalendario(); } }, 'Aggiorna'));
 }
@@ -1238,6 +1238,8 @@ function campiIndirizzo(c) {
     valori: () => ({ via: via.value.trim(), civico: civico.value.trim(), localita: loc.value.trim(), provincia: prov.value.trim().toUpperCase() }) };
 }
 /** Telefono con, a fianco, il nome della persona (facoltativo) */
+const NTEL = 7;   // numeri di telefono per cliente
+const telPayload = (T, N) => { const o = {}; T.forEach((t, i) => { o['t' + (i + 1)] = t.value.trim(); o['n' + (i + 1)] = N[i].value.trim(); }); return o; };
 function campoTelefono(etichetta, tel, nome) {
   return h('div', { class: 'riga2 tel' }, campo(etichetta, tel), campo('Nome (facoltativo)', nome));
 }
@@ -1248,8 +1250,8 @@ function modificaCliente(c) {
   const ubic = h('input', { type: 'text', value: c.cantiere && c.cantiere !== c.sede ? c.cantiere : '', placeholder: 'Lascia vuoto se uguale alla sede', autocomplete: 'off' });
   const cf = h('input', { type: 'text', value: c.cf || '', autocapitalize: 'characters', autocomplete: 'off' }), piva = h('input', { type: 'text', value: c.piva || '', inputmode: 'numeric', autocomplete: 'off' });
   const tn = (c.telNomi || []);
-  const t1 = h('input', { type: 'tel', value: c.tel[0] || '' }), t2 = h('input', { type: 'tel', value: c.tel[1] || '' }), t3 = h('input', { type: 'tel', value: c.tel[2] || '' });
-  const n1 = h('input', { type: 'text', value: tn[0] || '' }), n2 = h('input', { type: 'text', value: tn[1] || '' }), n3 = h('input', { type: 'text', value: tn[2] || '' });
+  const T_ = Array.from({ length: NTEL }, (_, i) => h('input', { type: 'tel', value: c.tel[i] || '' }));
+  const N_ = Array.from({ length: NTEL }, (_, i) => h('input', { type: 'text', value: tn[i] || '' }));
   const email = h('input', { type: 'email', value: c.email || '', autocomplete: 'off' });
   const note = h('textarea', { placeholder: 'Note sul cliente (facoltative): le vedono tutti gli utenti, anche nel calendario' }); note.value = c.note || '';
   const salva = h('button', { class: 'pieno', onclick: async () => {
@@ -1258,7 +1260,7 @@ function modificaCliente(c) {
     if (email.value.trim() && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.value.trim())) { avviso('Email del cliente non valida', true); return; }
     salva.disabled = true; salva.textContent = 'Salvataggio…';
     const r = await eseguiOp('clienteModifica', Object.assign({ cliente: c.nome, cantiere: ubic.value.trim(), cf: cf.value.trim().toUpperCase(), piva: piva.value.trim(),
-      t1: t1.value.trim(), t2: t2.value.trim(), t3: t3.value.trim(), n1: n1.value.trim(), n2: n2.value.trim(), n3: n3.value.trim(), email: email.value.trim(), note: note.value.trim() }, ind.valori()));
+      email: email.value.trim(), note: note.value.trim() }, telPayload(T_, N_), ind.valori()));
     if (r.esito === 'errore') { avviso(r.errore, true); salva.disabled = false; salva.textContent = 'Salva modifiche'; return; }
     chiudiSheet();
     try { await caricaAnagrafica(); } catch (e) { /* si aggiorna alla prossima apertura */ }
@@ -1268,7 +1270,7 @@ function modificaCliente(c) {
     h('p', { class: 'aiuto' }, 'Il nome del cliente non si modifica: è il riferimento di lavori, calendario, rapportini e cartelle.'),
     !c.via && c.sede ? h('div', { class: 'banner info' }, 'Indirizzo attuale: ' + c.sede + '. Compila i campi qui sotto per suddividerlo.') : null,
     ind.el, campo('Ubicazione cantiere (se diversa)', ubic), campo('Codice fiscale', cf), campo('Partita IVA', piva),
-    campoTelefono('Telefono 1', t1, n1), campoTelefono('Telefono 2', t2, n2), campoTelefono('Telefono 3', t3, n3), campo('Email del cliente', email),
+    T_.map((t, i) => campoTelefono('Telefono ' + (i + 1), t, N_[i])), campo('Email del cliente', email),
     campo('Note', note), salva,
     h('button', { class: 'sec', onclick: chiudiSheet }, 'Annulla')), { fisso: true });
 }
@@ -1327,8 +1329,8 @@ function corpoNuovo(opz) {
   const uguale = h('input', { type: 'radio', name: 'ub', checked: true }), diversa = h('input', { type: 'radio', name: 'ub' });
   const ubic = h('input', { type: 'text', placeholder: 'Indirizzo cantiere (se diverso)', autocomplete: 'off' });
   const cf = h('input', { type: 'text', autocapitalize: 'characters', autocomplete: 'off' }), piva = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'off' });
-  const t1 = h('input', { type: 'tel' }), t2 = h('input', { type: 'tel' }), t3 = h('input', { type: 'tel' });
-  const n1 = h('input', { type: 'text' }), n2 = h('input', { type: 'text' }), n3 = h('input', { type: 'text' });
+  const T_ = Array.from({ length: NTEL }, () => h('input', { type: 'tel' })), N_ = Array.from({ length: NTEL }, () => h('input', { type: 'text' }));
+  const t1 = T_[0];
   const noteCli = h('textarea', { placeholder: 'Note sul cliente (facoltative)' });
   const email = h('input', { type: 'email', autocomplete: 'off' });
   const tipologia = selezione(d.tipologie.map(t => [t, t]), d.tipologie[0] || '');
@@ -1346,7 +1348,7 @@ function corpoNuovo(opz) {
     campo('Cognome e Nome – Ragione sociale *', nome), ind.el,
     h('label', {}, 'Ubicazione cantiere'), h('div', { class: 'radio' }, h('label', {}, uguale, 'Uguale alla sede'), h('label', {}, diversa, 'Diversa')),
     campo('Indirizzo ubicazione cantiere (se diversa)', ubic), campo('Codice fiscale', cf), campo('Partita IVA', piva),
-    campoTelefono('Telefono 1 *', t1, n1), campoTelefono('Telefono 2', t2, n2), campoTelefono('Telefono 3', t3, n3), campo('Email del cliente', email), campo('Note', noteCli));
+    T_.map((t, i) => campoTelefono('Telefono ' + (i + 1) + (i === 0 ? ' *' : ''), t, N_[i])), campo('Email del cliente', email), campo('Note', noteCli));
   const invia = h('button', { class: 'pieno', onclick: () => salva() }, 'Registra');
   const aggiorna = () => { sezNuovo.hidden = selCli.value !== NUOVO; };
   selCli.addEventListener('change', aggiorna);
@@ -1370,10 +1372,11 @@ function corpoNuovo(opz) {
     }
     if (err) { avviso(err, true); return; }
     const payload = {
-      nuovo: nuovo, cliente: nuovo ? '' : selCli.value, nome: nome.value.trim(), via: ind.valori().via, civico: ind.valori().civico, localita: ind.valori().localita, provincia: ind.valori().provincia, note: noteCli.value.trim(), n1: n1.value.trim(), n2: n2.value.trim(), n3: n3.value.trim(), ubicDiversa: diversa.checked, ubic: ubic.value.trim(),
-      cf: cf.value.trim().toUpperCase(), piva: piva.value.trim(), t1: t1.value.trim(), t2: t2.value.trim(), t3: t3.value.trim(), email: email.value.trim(),
+      nuovo: nuovo, cliente: nuovo ? '' : selCli.value, nome: nome.value.trim(), via: ind.valori().via, civico: ind.valori().civico, localita: ind.valori().localita, provincia: ind.valori().provincia, note: noteCli.value.trim(), ubicDiversa: diversa.checked, ubic: ubic.value.trim(),
+      cf: cf.value.trim().toUpperCase(), piva: piva.value.trim(), email: email.value.trim(),
       tipologia: tipologia.value, descr: descr.value.trim(), ubicLavoro: ubicLav.value.trim(), sopralluogo: sopralluogo, calendario: opz.calendario || '', visibileA: opz.visibileA || ''
     };
+    Object.assign(payload, telPayload(T_, N_));
     invia.disabled = true; invia.textContent = 'Invio…';
     const r = await eseguiOp('cliente', payload);
     if (r.esito === 'errore') { avviso(r.errore, true); invia.disabled = false; invia.textContent = 'Registra'; return; }
@@ -1455,14 +1458,29 @@ async function vistaStorico() {
   try {
     const righe = await chiama('storico');
     if (tk !== S.tk) return;
-    mostra('I miei rapportini', righe.length ? righe.map(r => h('div', { class: 'riga' },
-      h('b', {}, r.data + ' · ' + oreIT(r.ore) + ' h'),
-      h('small', {}, r.lavoro + ' · ' + (r.tipo === 'PREPARAZIONE' ? 'preparazione' : 'cantiere') + (r.veicolo && r.veicolo !== NESSUN_VEICOLO ? ' · ' + r.veicolo : '') + (r.costoNol > 0 ? ' · noleggio ' + oreIT(r.costoNol) + ' €' : ''))))
+    mostra('I miei rapportini', righe.length ? righe.map(r => h('div', { class: 'riga riga-rap' },
+      h('div', { class: 'rr-testo' }, h('b', {}, r.data + ' · ' + oreIT(r.ore) + ' h'),
+        h('small', {}, r.lavoro + ' · ' + (r.tipo === 'PREPARAZIONE' ? 'preparazione' : 'cantiere') + (r.veicolo && r.veicolo !== NESSUN_VEICOLO ? ' · ' + r.veicolo : '') + (r.costoNol > 0 ? ' · noleggio ' + oreIT(r.costoNol) + ' €' : ''))),
+      h('button', { class: 'sec mini-b', onclick: () => apriSegnalazione(r) }, 'Invia segnalazione')))
       : vuoto('storico', 'Nessun rapportino negli ultimi 35 giorni.'), { indietro: true });
   } catch (e) {
     if (tk !== S.tk) return;
     mostra('I miei rapportini', h('div', { class: 'banner' }, e && e.codice === 'RETE' ? 'Sei offline: lo storico si vede solo online.' : (e && e.errore) || 'Impossibile leggere lo storico.'), { indietro: true });
   }
+}
+/** Nota al master su un rapportino già inviato (correzione ore, importo materiali, altro): il master la riceve per email */
+function apriSegnalazione(r) {
+  const rif = [r.data, r.lavoro, oreIT(r.ore) + ' h', r.costoMat > 0 ? 'materiale ' + oreIT(r.costoMat) + ' €' : ''].filter(Boolean).join(' · ');
+  const testo = h('textarea', { rows: 5, maxlength: 1500, placeholder: 'Es. correzione ore, importo materiali errato, altro…' });
+  const invia = h('button', { class: 'pieno', onclick: async () => {
+    if (testo.value.trim().length < 5) { segna(testo, true); avviso('Scrivi il testo della segnalazione', true); return; }
+    invia.disabled = true; invia.textContent = 'Invio…';
+    const e = await eseguiOp('segnalazione', { testo: testo.value.trim(), riferimento: rif });
+    if (e.esito === 'errore') { avviso(e.errore, true); invia.disabled = false; invia.textContent = 'Invia al master'; return; }
+    chiudiSheet();
+    avviso(e.esito === 'coda' ? 'Segnalazione salvata sul telefono: partirà appena c\'è connessione' : 'Segnalazione inviata al master per email');
+  } }, 'Invia al master');
+  sheet('Invia segnalazione', rif, h('div', {}, h('p', { class: 'aiuto' }, 'Il master riceve la nota per email, con i dati di questo rapportino. Tu ricevi una copia.'), campo('Segnalazione *', testo), invia, h('button', { class: 'sec', onclick: chiudiSheet }, 'Annulla')));
 }
 function descrizione(it) {
   const p = it.payload || {};
@@ -1478,6 +1496,7 @@ function descrizione(it) {
     case 'calFine': return '■ Fine lavoro ' + (p.modo === 'ALTRO' ? p.ora : hhmm(it.creatoIl)) + ' · ' + nomeV();
     case 'calPausa': return '⏸ Pausa lavoro ' + hhmm(it.creatoIl) + ' · ' + nomeV();
     case 'calRiprendi': return '▶ Ripresa lavoro ' + hhmm(it.creatoIl) + ' · ' + nomeV();
+    case 'segnalazione': return '✉️ Segnalazione al master · ' + (p.riferimento || '');
     case 'lavoroStato': return (p.stato === 'ATTIVO' ? '♻ Riapertura lavoro · ' : '✔ Lavoro concluso · ') + p.lavoro;
     case 'calOrari': return '🕒 Orari master · ' + nomeV();
     case 'foto': return '📷 Foto · ' + p.lavoro + ' · ' + fmtKB(it.blob ? it.blob.size : 0);
