@@ -8,7 +8,7 @@ const DEF = {
 const CFG = Object.assign({}, window.APP_CONFIG || {});
 CFG.FOTO = Object.assign({}, DEF.FOTO, CFG.FOTO || {});
 CFG.DOC = Object.assign({}, DEF.DOC, CFG.DOC || {});
-CFG.VERSIONE = '6.0.4';                        // la versione è quella dell'app, non quella scritta in config.js
+CFG.VERSIONE = '6.0.5';                        // la versione è quella dell'app, non quella scritta in config.js
 const serverVecchio = () => { const v = String((S.dati && S.dati.versioneApi) || '0').split('.').map(Number); return v[0] < 6; };
 const S = { utente: null, dati: null, anag: [], vociBase: [], vociAltro: [], condivise: [], assenzeBase: [], assenzeAltro: [], coda: [], token: null, tokenExp: 0, pila: [], tk: 0,
   cal: { giorno: null, sett: null, utente: null, sab: {} }, tmp: {}, risultati: {}, filtroBozze: '', statoTutti: null, archivio: null };
@@ -1349,6 +1349,15 @@ function corpoNuovo(opz) {
     h('label', {}, 'Ubicazione cantiere'), h('div', { class: 'radio' }, h('label', {}, uguale, 'Uguale alla sede'), h('label', {}, diversa, 'Diversa')),
     campo('Indirizzo ubicazione cantiere (se diversa)', ubic), campo('Codice fiscale', cf), campo('Partita IVA', piva),
     T_.map((t, i) => campoTelefono('Telefono ' + (i + 1) + (i === 0 ? ' *' : ''), t, N_[i])), campo('Email del cliente', email), campo('Note', noteCli));
+  // dal calendario: chi può vedere il lavoro in quel giorno (tutti / solo alcuni)
+  const tutti_ = (d.tuttiUtenti && d.tuttiUtenti.length ? d.tuttiUtenti : [S.utente.nome].concat(d.colleghi || []));
+  const dChk = tutti_.map(n => h('input', { type: 'checkbox', value: n, checked: n === S.utente.nome }));
+  const dElenco = h('div', { class: 'chk-elenco' }, tutti_.map((n, i) => h('label', { class: 'chk-riga' }, dChk[i], n + (n === S.utente.nome ? ' (io)' : ''))));
+  const dTutti = h('input', { type: 'radio', name: 'dest2', value: 'tutti' }), dAlc = h('input', { type: 'radio', name: 'dest2', value: 'alcuni', checked: true });
+  [dTutti, dAlc].forEach(r => r.addEventListener('change', () => { dElenco.style.display = dAlc.checked ? '' : 'none'; }));
+  const boxDest = opz.calendario ? h('div', {}, h('div', { class: 'sezione' }), h('h2', {}, 'Chi può vedere questo lavoro'),
+    h('p', { class: 'aiuto' }, 'Chi viene scelto lo vede nel proprio calendario il ' + opz.calendario + ' e può registrare le ore.'),
+    h('label', { class: 'chk-riga' }, dTutti, 'Tutti gli utenti'), h('label', { class: 'chk-riga' }, dAlc, 'Solo alcuni (spunta dall\'elenco)'), dElenco) : null;
   const invia = h('button', { class: 'pieno', onclick: () => salva() }, 'Registra');
   const aggiorna = () => { sezNuovo.hidden = selCli.value !== NUOVO; };
   selCli.addEventListener('change', aggiorna);
@@ -1362,6 +1371,7 @@ function corpoNuovo(opz) {
     else if (nuovo && !t1.value.trim()) err = 'Inserisci almeno il telefono 1';
     else if (nuovo && email.value.trim() && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.value.trim())) err = 'Email del cliente non valida';
     else if (!tipologia.value) err = 'Scegli la tipologia di attività';
+    else if (opz.calendario && !dTutti.checked && !dChk.some(c => c.checked)) err = 'Spunta almeno un utente che può vedere il lavoro';
     let sopralluogo = { fatto: false };
     if (!err && sopSi.checked) {
       const mi = minDa(sopIni.value), mf = minDa(sopFin.value);
@@ -1377,6 +1387,7 @@ function corpoNuovo(opz) {
       tipologia: tipologia.value, descr: descr.value.trim(), ubicLavoro: ubicLav.value.trim(), sopralluogo: sopralluogo, calendario: opz.calendario || '', visibileA: opz.visibileA || ''
     };
     Object.assign(payload, telPayload(T_, N_));
+    if (opz.calendario) { if (dTutti.checked) payload.tutti = true; else payload.destinatari = dChk.filter(c => c.checked).map(c => c.value); }
     invia.disabled = true; invia.textContent = 'Invio…';
     const r = await eseguiOp('cliente', payload);
     if (r.esito === 'errore') { avviso(r.errore, true); invia.disabled = false; invia.textContent = 'Registra'; return; }
@@ -1398,7 +1409,7 @@ function corpoNuovo(opz) {
     h('div', { class: 'sezione' }), h('h2', {}, 'Sopralluogo'),
     h('label', {}, 'Per questo cliente / lavoro hai già fatto un sopralluogo?'),
     h('div', { class: 'radio' }, h('label', {}, sopNo, 'No'), h('label', {}, sopSi, 'Sì')),
-    boxSop, invia
+    boxSop, boxDest, invia
   ];
 }
 
