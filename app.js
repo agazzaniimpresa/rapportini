@@ -8,7 +8,7 @@ const DEF = {
 const CFG = Object.assign({}, window.APP_CONFIG || {});
 CFG.FOTO = Object.assign({}, DEF.FOTO, CFG.FOTO || {});
 CFG.DOC = Object.assign({}, DEF.DOC, CFG.DOC || {});
-CFG.VERSIONE = '6.0.5';                        // la versione è quella dell'app, non quella scritta in config.js
+CFG.VERSIONE = '6.1.0';                        // la versione è quella dell'app, non quella scritta in config.js
 const serverVecchio = () => { const v = String((S.dati && S.dati.versioneApi) || '0').split('.').map(Number); return v[0] < 6; };
 const S = { utente: null, dati: null, anag: [], vociBase: [], vociAltro: [], condivise: [], assenzeBase: [], assenzeAltro: [], coda: [], token: null, tokenExp: 0, pila: [], tk: 0,
   cal: { giorno: null, sett: null, utente: null, sab: {} }, tmp: {}, risultati: {}, filtroBozze: '', statoTutti: null, archivio: null };
@@ -745,28 +745,60 @@ function cartaVoce(v) {
     v.noteCliente ? h('div', { class: 'sg-nota cli' }, 'ℹ️ ' + v.noteCliente) : null,
     v.stato === 'BOZZA' && v.mancanti && v.mancanti.length ? h('div', { class: 'man' }, 'Da completare: ' + v.mancanti.join(', ')) : null);
 }
+/** Elenco di tutti gli utenti attivi (con me incluso) */
+function elencoUtenti(d) {
+  if (d && d.tuttiUtenti && d.tuttiUtenti.length) return d.tuttiUtenti;
+  if (d && d.utenti && d.utenti.length) return d.utenti;
+  return [S.utente.nome].concat((d && d.colleghi) || []);
+}
+/** "Tutti gli utenti" oppure "Solo alcuni" (elenco da spuntare): { el, valori(), vuoto() } */
+function selettoreAffidamento(nomi, spuntati) {
+  const chk = nomi.map(n => h('input', { type: 'checkbox', value: n, checked: spuntati.indexOf(n) >= 0 }));
+  const elenco = h('div', { class: 'chk-elenco' }, nomi.map((n, i) => h('label', { class: 'chk-riga' }, chk[i], n + (n === S.utente.nome ? ' (io)' : ''))));
+  const rTutti = h('input', { type: 'radio', name: 'dest' + Math.random().toString(36).slice(2, 6), value: 'tutti' });
+  const rAlc = h('input', { type: 'radio', name: rTutti.name, value: 'alcuni', checked: true });
+  const agg = () => { elenco.style.display = rAlc.checked ? '' : 'none'; };
+  rTutti.onchange = rAlc.onchange = agg;
+  return {
+    el: h('div', {}, h('label', { class: 'chk-riga' }, rTutti, 'Tutti gli utenti'), h('label', { class: 'chk-riga' }, rAlc, 'Solo alcuni (spunta dall\'elenco)'), elenco),
+    vuoto: () => !rTutti.checked && !chk.some(c => c.checked),
+    valori: () => rTutti.checked ? { tutti: true } : { destinatari: chk.filter(c => c.checked).map(c => c.value) }
+  };
+}
+/** Cambia a chi è affidato / chi può vedere un appuntamento già inserito (chi l'ha inserito o il master) */
+function apriAffida(v) {
+  const attuali = v.affidatiA && v.affidatiA.length ? v.affidatiA : [v.utente];
+  const sel = selettoreAffidamento(elencoUtenti(S.dati), attuali);
+  const corpo = h('div', {},
+    h('p', { class: 'aiuto' }, 'Chi viene aggiunto vede il lavoro nel proprio calendario il ' + v.data + ' e può registrare le ore. Chi viene tolto lo perde, a meno che non lo abbia già avviato.'),
+    campo('Chi può vedere questo lavoro', sel.el),
+    h('button', { class: 'pieno', onclick: async () => {
+      if (sel.vuoto()) { avviso('Spunta almeno un utente', true); return; }
+      chiudiSheet();
+      const r = await eseguiOp('calAffida', Object.assign({ voce: v.id }, sel.valori()));
+      if (r.esito === 'errore') { avviso(r.errore, true); return; }
+      avviso(r.esito === 'coda' ? 'Modifica salvata sul telefono: partirà appena c\'è connessione' : 'Affidamento aggiornato');
+      try { await rinfresca(); if (S.cal.utente) await caricaAltro(); if (calMaster()) await aggiornaStatoTutti(); } catch (e) { /* ignora */ }
+      disegnaCalendario();
+    } }, 'Salva affidamento'));
+  sheet('Cambia affidamento', (v.cliente || v.lavoro) + ' · ' + v.data, corpo);
+}
 function apriAggiungi(g) {
   const d = S.dati, master = calMaster();
   const op = [['', 'Scegli cliente / lavoro…']].concat(d.lavori.map(l => [l.etichetta, l.etichetta]));
   const lav = selezioneConFiltro(op, '');
   const dG = dmy(g);
-  let modo = master ? (S.cal.utente === '*' ? 'alcuni' : 'alcuni') : '';
-  const presel = S.cal.utente === '*' ? null : (S.cal.utente || S.utente.nome);
-  const chk = (d.utenti || []).map(n => h('input', { type: 'checkbox', value: n, checked: n === presel }));
-  const elenco = h('div', { class: 'chk-elenco' }, (d.utenti || []).map((n, i) => h('label', { class: 'chk-riga' }, chk[i], n + (n === S.utente.nome ? ' (io)' : ''))));
-  const rTutti = h('input', { type: 'radio', name: 'dest', value: 'tutti' }), rAlc = h('input', { type: 'radio', name: 'dest', value: 'alcuni', checked: true });
-  const aggModo = () => { elenco.style.display = rAlc.checked ? '' : 'none'; };
-  rTutti.onchange = rAlc.onchange = aggModo;
-  const assegna = master ? h('div', {}, h('label', { class: 'chk-riga' }, rTutti, 'Tutti gli utenti'), h('label', { class: 'chk-riga' }, rAlc, 'Solo alcuni (spunta dall\'elenco)'), elenco) : null;
+  const presel = S.cal.utente === '*' ? [] : [S.cal.utente || S.utente.nome];
+  const sel = selettoreAffidamento(elencoUtenti(d), presel);
+  const assegna = sel.el;
   const corpo = h('div', {},
     campo('Cliente | Lavoro *', lav.el),
-    assegna ? campo('Affidato a', assegna) : null,
+    campo(master ? 'Affidato a' : 'Chi può vedere questo lavoro in questo giorno', assegna),
     h('button', { class: 'pieno', onclick: async () => {
       if (!lav.sel.value) { segna(lav.sel, true); avviso('Scegli il cliente / lavoro: il campo è obbligatorio', true); return; }
-      const scelti = chk.filter(c => c.checked).map(c => c.value);
-      if (assegna && rAlc.checked && !scelti.length) { avviso('Spunta almeno un utente a cui affidare il lavoro', true); return; }
+      if (sel.vuoto()) { avviso('Spunta almeno un utente che può vedere il lavoro', true); return; }
       const dati = { data: dG, lavoro: lav.sel.value, visibileA: '' };
-      if (assegna) { if (rTutti.checked) dati.tutti = true; else dati.destinatari = scelti; }
+      Object.assign(dati, sel.valori());
       const perConto = '';
       chiudiSheet();
       const r = await eseguiOp('calAggiungi', dati);
@@ -822,6 +854,9 @@ function apriMenuVoce(v) {
     corpo.append(h('button', { class: 'az ferma', disabled: v.stato !== 'IN_CORSO' && v.stato !== 'IN_PAUSA', onclick: () => { chiudiSheet(); if (v.stato === 'IN_PAUSA') concludiPausa(v); else apriFine(v); } }, ico('stop'),
       h('div', {}, v.stato === 'IN_PAUSA' ? 'Concludi il lavoro' : 'Registra orario fine lavoro', h('small', {}, v.stato === 'IN_CORSO' ? 'Ora attuale oppure un altro orario dello stesso giorno' : v.stato === 'IN_PAUSA' ? 'Fine all\'orario della pausa, senza riprendere' : 'Prima registra l\'inizio'))));
     corpo.append(h('button', { class: 'az', disabled: v.stato !== 'BOZZA', onclick: () => { chiudiSheet(); vai(vistaBozza, v.id); } }, ico('rapportini'), h('div', {}, 'Completa rapportino', h('small', {}, v.stato === 'BOZZA' ? 'Apre la bozza nella sezione Rapportini' : v.stato === 'INVIATO' ? 'Già inviato' : 'Disponibile dopo inizio e fine lavoro'))));
+  }
+  if (v.puoAffidare && v.stato === 'PROGRAMMATO') {
+    corpo.append(h('button', { class: 'az', onclick: () => { chiudiSheet(); apriAffida(v); } }, ico('clienti'), h('div', {}, 'Cambia affidamento', h('small', {}, (v.affidatiA && v.affidatiA.length ? 'Ora: ' + v.affidatiA.join(', ') : 'Scegli chi può vedere il lavoro')))));
   }
   if ((mio || master) && v.stato === 'PROGRAMMATO') {
     corpo.append(h('button', { class: 'az', onclick: () => { chiudiSheet(); apriSposta(v); } }, ico('calendario'), h('div', {}, 'Sposta ad altro giorno', h('small', {}, 'Cambia la data senza eliminare e reinserire'))));
@@ -1507,6 +1542,7 @@ function descrizione(it) {
     case 'calFine': return '■ Fine lavoro ' + (p.modo === 'ALTRO' ? p.ora : hhmm(it.creatoIl)) + ' · ' + nomeV();
     case 'calPausa': return '⏸ Pausa lavoro ' + hhmm(it.creatoIl) + ' · ' + nomeV();
     case 'calRiprendi': return '▶ Ripresa lavoro ' + hhmm(it.creatoIl) + ' · ' + nomeV();
+    case 'calAffida': return '👥 Cambio affidamento';
     case 'segnalazione': return '✉️ Segnalazione al master · ' + (p.riferimento || '');
     case 'lavoroStato': return (p.stato === 'ATTIVO' ? '♻ Riapertura lavoro · ' : '✔ Lavoro concluso · ') + p.lavoro;
     case 'calOrari': return '🕒 Orari master · ' + nomeV();
